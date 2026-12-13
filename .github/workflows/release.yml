@@ -1,7 +1,7 @@
 name: Package macOS preview
 on:
   push:
-    tags: ['v*']
+    tags: ['v*-*']
   workflow_dispatch:
 
 permissions:
@@ -17,6 +17,8 @@ jobs:
           persist-credentials: false
       - name: Check tracked files
         run: python3 scripts/check-public.py
+      - name: Test release safety with simulated signing tools
+        run: python3 Tests/package_test.py
       - name: Run regression tests
         run: ./test.sh -O
       - name: Build and verify archive
@@ -29,10 +31,10 @@ jobs:
       - name: Save ZIP and SHA-256 checksum for review
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: PhotoPick-macOS-arm64
+          name: PhotoPick-adhoc-preview-macOS-arm64
           path: |
-            dist/artifacts/*.zip
-            dist/artifacts/*.sha256
+            dist/previews/*.zip
+            dist/previews/*.sha256
           if-no-files-found: error
           retention-days: 14
           compression-level: 0

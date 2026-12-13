@@ -140,7 +140,7 @@ extension Regression {
         v.clearFilters()
         await v.export(v.photosToExport(.four), from: key, to: root, scope: .four)
         check(v.workflow.lastManifest != nil && v.deliveredCount == 1, "four-star delivery creates verified manifest")
-        let receipt = try JSONDecoder().decode(TransferReceipt.self, from: Data(contentsOf: v.workflow.lastManifest!))
+        let receipt = try JSONDecoder().decode(DeliveryManifest.self, from: Data(contentsOf: v.workflow.lastManifest!))
         check(receipt.entries.first?.digest.count == 64 && receipt.failures.isEmpty, "delivery records SHA-256")
         v.useRules(CatalogFilter(delivery: "尚未导出"))
         check(v.visiblePhotos.count == 4, "delivery smart album excludes verified files")

@@ -131,6 +131,7 @@ struct Regression {
         let rejected = await w.applyRatingSync(ambiguous, choices: ["foo.jpg.nef": .write])
         check(rejected.applied.isEmpty && PhotoRatingMetadata.readSidecar(xmp) == .two, "cannot override blocked XMP")
         w.ratingSyncPresented = false
+        try deliveryPrivacyTests(root, sample: sample)
         let out = try group("export", ["IMG.bmp","IMG.jpg"])
         let ratings: [String: PhotoRating] = ["IMG.bmp": .four,"IMG.jpg": .five]
         let exported = try PhotoLibrary.export(PhotoLibrary.scan(out).photos, from: out, to: root, folderLabel: "test", ratings: ratings)

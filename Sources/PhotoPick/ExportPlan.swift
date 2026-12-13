@@ -91,7 +91,7 @@ struct ExportAccessory: View {
             }
             Toggle("将旁车评分也嵌入 JPEG 导出副本，保留 XMP", isOn: $options.embedJPEG)
                 .toggleStyle(.checkbox).controlSize(.small)
-            Text("将新建子目录，附带评分、XMP 和校验清单。不会回写原片。")
+            Text("新建目录，不改原片。清单使用相对路径，分享前请检查文件名及照片和 XMP 中的定位等信息。")
                 .font(.caption).foregroundStyle(.secondary)
         }.font(.system(size: 12)).padding(10).frame(width: 540, height: 154)
             .background(Color(nsColor: .windowBackgroundColor))

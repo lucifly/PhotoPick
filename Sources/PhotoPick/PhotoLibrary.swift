@@ -204,6 +204,7 @@ enum PhotoLibrary {
     ) throws -> ExportResult {
         let manager = FileManager.default
         var suffix = 1
+        for photo in photos { try DeliveryManifest.validate(photo.relativePath) }
         let basename = source.path == "/" ? folderLabel : "\(source.lastPathComponent) - \(folderLabel)"
         let output: URL
         while true {
@@ -299,11 +300,13 @@ enum PhotoLibrary {
                 result.ratingFailures.append(photo.relativePath)
             }
         }
-        var receipt = TransferReceipt()
-        let failed = Set(result.failures + result.ratingFailures)
+        var receipt = DeliveryManifest()
+        let copyFailures = Set(result.failures)
+        let metadataFailures = Set(result.ratingFailures)
         for (photo,target,_) in entries {
+            if copyFailures.contains(photo.id) { receipt.failures.append(.copy); continue }
+            if metadataFailures.contains(photo.id) { receipt.failures.append(.metadata); continue }
             do {
-                guard !failed.contains(photo.id) else { throw StudioError("复制或元数据写入失败") }
                 let digest = try FileProof.digest(target)
                 if !embedded.contains(photo.id), try FileProof.digest(photo.url) != digest { throw StudioError("原片摘要不一致") }
                 if let version = photo.stamp, FileStamp(photo.url) != version { throw StudioError("原片已经变化") }
@@ -319,18 +322,18 @@ enum PhotoLibrary {
                     let sideHash = try FileProof.digest(side)
                     if let sourceURL, edited?.contains(photo.id) == false, try FileProof.digest(sourceURL) != sideHash { throw StudioError("XMP 校验失败") }
                     if let expected, edited?.contains(photo.id) != false, PhotoRatingMetadata.readSidecar(side) != expected { throw StudioError("评分校验失败") }
-                    receipt.entries.append(.init(source:sourceURL ?? photo.url,destination:side,digest:sideHash,result:"XMP"))
+                    try receipt.record(side, in: output, digest: sideHash, kind: .xmp)
                 }
-                let detail = embedded.contains(photo.id) ? "已验证内嵌评分" : "原片 SHA-256 一致"
-                receipt.entries.append(.init(source:photo.url,destination:target,digest:digest,result:detail + " · " + (expected.map { String($0.rawValue) } ?? "无评分")))
+                try receipt.record(target, in: output, digest: digest,
+                                   kind: embedded.contains(photo.id) ? .embeddedRating : .original, rating: expected)
                 result.verified.insert(photo.id)
             } catch {
-                if !failed.contains(photo.id) { result.failures.append(photo.id) }
-                receipt.failures.append(photo.url.path + " → " + target.path + " · " + error.localizedDescription)
+                result.failures.append(photo.id)
+                receipt.failures.append(.verification)
             }
         }
         let manifest = output.appendingPathComponent("交付清单.json")
-        try receipt.save(to:manifest)
+        try receipt.save(to: manifest)
         result.manifest = manifest
         return result
     }

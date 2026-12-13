@@ -28,7 +28,7 @@ PhotoPick 是用 SwiftUI 和 AppKit 编写的本地选片工具。打开文件�
 open "dist/选片.app"
 ```
 
-首次使用建议先选一份照片副本。当前构建采用本地临时签名，尚未通过 Developer ID 签名和 Apple 公证。GitHub 自动生成的 Source code 压缩包需要自行编译。
+首次使用建议先选一份照片副本。本地预览使用临时签名，尚未通过 Developer ID 签名和 Apple 公证。[正式发包流程](docs/releasing.md)单独验证分发签名和公证。GitHub 自动生成的 Source code 压缩包需要自行编译。
 
 ## 常用操作
 
@@ -44,7 +44,7 @@ open "dist/选片.app"
 ## 原片与隐私
 
 - 重复、模糊、曝光、人脸及相似度分析在本机执行。推荐依据来自预览估算，最终决定由你确认。
-- 导出创建副本。确认回写会修改原图元数据或旁车文件，写入前会备份。导出清单可能含完整路径，分享前请检查。
+- 导出创建副本。确认回写会修改原图元数据或旁车文件，写入前会备份。构建 28 起交付清单只用相对路径。分享前请检查文件名、照片定位和旁车元数据。
 - RAW 支持取决于系统解码能力。已做 JPEG、CR2、NEF 和 XMP 文件级验证，Lightroom Classic 应用内往返仍待验证。
 
 [评分与 Lightroom](docs/lightroom.md) · [隐私说明](PRIVACY.md) · [路线图](ROADMAP.md) · [参与开发](CONTRIBUTING.md) · [MIT 许可证](LICENSE)

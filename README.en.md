@@ -28,7 +28,7 @@ On an Apple Silicon Mac with Xcode installed, unpack the source archive and run 
 open "dist/选片.app"
 ```
 
-Try a folder of copies first. The preview uses an ad hoc signature. Developer ID signing and Apple notarization are pending. GitHub's automatic source archives require compilation.
+Try a folder of copies first. The preview uses an ad hoc signature. Developer ID signing and Apple notarization are pending. See the [release procedure](docs/releasing.md). GitHub's automatic source archives require compilation.
 
 ## Keyboard workflow
 
@@ -44,7 +44,7 @@ Try a folder of copies first. The preview uses an ad hoc signature. Developer ID
 ## Originals and privacy
 
 - Duplicate detection, similarity, exposure, focus and face analysis run locally. Suggestions are estimates based on previews. You make the final call.
-- Export creates copies. Confirmed writeback modifies source metadata or sidecars after backup. Check the delivery manifest for full file paths before sharing.
+- Export creates copies. Confirmed writeback modifies source metadata or sidecars after backup. Since build 28 the manifest uses relative paths. Review file names, GPS and sidecar metadata before sharing.
 - RAW decoding depends on macOS support. File-level tests cover JPEG, CR2, NEF and XMP. A full Lightroom Classic catalog round trip is still pending.
 
 [Privacy](PRIVACY.md) · [Roadmap](ROADMAP.md) · [Contributing](CONTRIBUTING.md) · [MIT license](LICENSE)

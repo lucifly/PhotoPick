@@ -3,7 +3,7 @@ set -euo pipefail
 
 project="$(cd "$(dirname "$0")" && pwd)"
 build_dir="$project/.build"
-dist_dir="$project/dist"
+dist_dir="${PHOTOPICK_BUILD_OUTPUT:-$project/dist}"
 application="$dist_dir/选片.app"
 mkdir -p "$build_dir" "$dist_dir"
 staging="$(mktemp -d "$build_dir/stage.XXXXXX")"

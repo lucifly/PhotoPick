@@ -2,7 +2,10 @@
 
 These milestones describe local builds. Public release dates will be recorded when published.
 
-## 2.4.0 · Build 27 · Unreleased
+## 2.4.0 · Build 28 · Unreleased
+
+- Use a versioned delivery manifest with relative paths and fixed failure categories. Preserve private import and recovery logs locally. Older exports are unchanged.
+- Separate local previews from Developer ID releases. Check credentials, sign with the hardened runtime and a secure timestamp, require Apple notarization and validate the stapled app after extraction.
 
 - Inspect active filters, file names, star counts, RAW count, estimated size and pending ratings in the export picker. A changed selection or rating invalidates the export plan.
 - Optionally embed sidecar ratings into JPEG export copies while preserving XMP. Verify the exported copies and keep RAW originals unchanged.

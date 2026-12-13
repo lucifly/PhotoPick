@@ -23,6 +23,8 @@ jobs:
           xcodebuild -version
           swift --version
           plutil -lint Info.plist
+      - name: Test release safety with simulated signing tools
+        run: python3 Tests/package_test.py
       - name: Run regression tests on temporary fixtures
         run: ./test.sh -O
       - name: Build and verify the app

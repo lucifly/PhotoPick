@@ -67,7 +67,7 @@ for name, data in files.items():
             fail(name, f"untracked link target {ref}")
 
 for required in ["README.md", "README.en.md", "LICENSE", "PRIVACY.md", "CHANGELOG.md",
-                 "Assets/PhotoPickIcon.icns", "build-app.sh", "test.sh", "scripts/package.sh"]:
+                 "Assets/PhotoPickIcon.icns", "build-app.sh", "test.sh", "scripts/package.sh", "scripts/verify-distribution.sh"]:
     if required not in files:
         fail(required, "missing file")
 if errors:
