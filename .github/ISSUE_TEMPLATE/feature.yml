@@ -1,0 +1,17 @@
+name: Feature request · 功能建议
+description: Suggest an improvement to a photo workflow.
+title: "[Feature] "
+body:
+  - type: textarea
+    id: task
+    attributes:
+      label: Workflow · 使用场景
+      description: What are you trying to do? Please leave out private images and file paths.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Desired behavior · 希望如何改进
+    validations:
+      required: true

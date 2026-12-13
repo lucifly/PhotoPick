@@ -1,0 +1,27 @@
+name: Bug report · 问题反馈
+description: Describe a reproducible problem using non-private examples.
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: "请移除路径、用户名、客户信息和照片。Use synthetic examples. Do not attach catalogs, XMP, originals or full logs."
+  - type: input
+    id: environment
+    attributes:
+      label: Versions · 运行环境
+      description: PhotoPick build, macOS version, Mac chip and image format
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps · 复现步骤
+      description: Include selection scope, active filters and whether a sidecar exists.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Expected and actual behavior · 预期和实际结果
+    validations:
+      required: true
