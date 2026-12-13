@@ -234,13 +234,18 @@ enum PhotoAnalysis {
         reused = families.count - pending.count
         let total = pending.count + families.count
         await ticker.report(.photos, 0, total, to: progress)
+        #if PHOTO_PICK_TESTING && PHOTO_PICK_CPU_ONLY
+        let limit = 1
+        #else
+        let limit = max(1, concurrency)
+        #endif
         // Limit Vision and decoder memory regardless of collection size.
         try await withThrowingTaskGroup(of: (String, Cached).self) { group in
             var scheduled = 0
             var completed = 0
             while completed < pending.count {
                 try Task.checkCancellation()
-                while scheduled < min(pending.count, completed + max(1, concurrency)) {
+                while scheduled < min(pending.count, completed + limit) {
                     let photo = pending[scheduled]
                     let digest = cache[photo.id]?.digest
                     group.addTask {
@@ -411,6 +416,9 @@ enum PhotoAnalysis {
             let request = VNGenerateImageFeaturePrintRequest()
             request.revision = VNGenerateImageFeaturePrintRequestRevision2
             request.imageCropAndScaleOption = .scaleFit
+            #if PHOTO_PICK_TESTING && PHOTO_PICK_CPU_ONLY
+            useTestCPU(request)
+            #endif
             if (try? VNImageRequestHandler(cgImage: image).perform([request])) != nil {
                 featurePrint = request.results?.first
             }
@@ -455,6 +463,9 @@ enum PhotoAnalysis {
 
     private static func portraitInfo(_ image: CGImage) -> PortraitInfo? {
         let request = VNDetectFaceLandmarksRequest()
+        #if PHOTO_PICK_TESTING && PHOTO_PICK_CPU_ONLY
+        useTestCPU(request)
+        #endif
         guard (try? VNImageRequestHandler(cgImage: image).perform([request])) != nil,
               let faces = request.results, !faces.isEmpty else { return nil }
         let size = CGSize(width: image.width, height: image.height)

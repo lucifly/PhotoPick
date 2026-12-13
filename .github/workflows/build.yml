@@ -26,8 +26,8 @@ jobs:
       - name: Test release safety with simulated signing tools
         run: python3 Tests/package_test.py
       - name: Run regression tests on temporary fixtures
-        run: ./test.sh -O
+        run: ./test.sh -O -j 3 -D PHOTO_PICK_CPU_ONLY
       - name: Build and verify the app
         run: |
-          ./build-app.sh
+          ./build-app.sh -j 3
           codesign --verify --deep --strict 'dist/选片.app'

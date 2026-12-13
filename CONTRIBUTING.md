@@ -14,6 +14,8 @@ open "dist/选片.app"
 
 The default suite builds its own fixtures in temporary directories. For longer local checks, use `PHOTOPICK_SCALE=1 PHOTOPICK_STRESS=1 ./test.sh -O`. This creates thousands of temporary files. Optional camera tests read `canon.CR2`, `nikon.NEF` and `portrait.jpg` from the directory named by `PHOTOPICK_FIXTURES`. Use disposable, permissioned samples and keep them outside the repository. See [the Chinese guide](docs/guide.zh-CN.md) for fixture details.
 
+To reproduce the hosted macOS test configuration, run `./test.sh -O -j 3 -D PHOTO_PICK_CPU_ONLY`. This runs the same assertions with one analysis worker and CPU-based Vision requests. Regular local tests and the shipping app use the system defaults.
+
 ## Before a pull request
 
 1. Describe the failing workflow, expected outcome and minimal reproduction. Include macOS version, chip, file type, and whether a sidecar or paired file exists.

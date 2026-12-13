@@ -19,6 +19,9 @@ struct FaceDetail: Sendable {
 
     static func inspect(_ image: CGImage, fallback: [CGRect]) -> [Self] {
         let detector = VNDetectFaceLandmarksRequest()
+        #if PHOTO_PICK_TESTING && PHOTO_PICK_CPU_ONLY
+        useTestCPU(detector)
+        #endif
         let handler = VNImageRequestHandler(cgImage: image, options: [:])
         try? handler.perform([detector])
         let faces = detector.results ?? []
