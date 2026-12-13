@@ -180,8 +180,11 @@ enum PhotoAnalysis {
     }
 
     private static let bands = [(0, 11), (11, 11), (22, 11), (33, 11), (44, 10), (54, 10)]
-    private static let frequencyBasis = (0..<8).map { frequency in
-        (0..<32).map { sample in cos((Double(sample) + 0.5) * Double(frequency) * .pi / 32) }
+    private static let frequencyBasis: [[Double]] = (0..<8).map { frequency in
+        (0..<32).map { sample in
+            let phase = (Double(sample) + 0.5) * Double(frequency)
+            return cos(phase * Double.pi / 32.0)
+        }
     }
 
     static func scan(
