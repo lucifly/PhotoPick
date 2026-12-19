@@ -11,6 +11,7 @@ struct AutoReviewView: View {
     @State private var historyOpen = false
     @State private var editing: Photo?
     @State private var restart = false
+    @State private var showingSimilarity = false
     @State private var showingKeys = false
     @State private var showEyes = false
     @AppStorage("advanceAfterReviewGroup") private var advanceAfterReviewGroup = true
@@ -62,9 +63,18 @@ struct AutoReviewView: View {
             if let result = workspace.reviewResult {
                 categories(result)
                 Rule()
+                if kind.isSimilarity {
+                    HStack(spacing: 14) {
+                        SimilarityTabs(workspace: workspace, select: workspace.selectCategory)
+                        Spacer()
+                        similarityButton
+                    }
+                    .padding(.horizontal, 16).frame(height: 40).background(Palette.panel)
+                    Rule()
+                }
                 if let step = workspace.reviewStep {
                     HStack(spacing: 0) {
-                        groupList
+                        groupList.id(kind)
                             .frame(width: kind.usesComparison ? 164 : 200)
                         Rule(vertical: true)
                         if let left = step.reference {
@@ -96,6 +106,7 @@ struct AutoReviewView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
             workspace.swappingPreview = false
         }
+        .sheet(isPresented: $showingSimilarity) { SimilaritySettingsView(workspace: workspace) }
         .popover(item: $editing) { photo in ReviewEditView(photo: photo, workspace: workspace) }
         .alert("重新审阅当前组？", isPresented: $restart) {
             Button("取消", role: .cancel) {}
@@ -129,7 +140,7 @@ struct AutoReviewView: View {
                 .background(Palette.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 9))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
-                Text("自动筛选 · \(workspace.reviewScope.rawValue) \(workspace.reviewIDs.count) 张")
+                Text("自动筛选 · \(workspace.scopeTitle(workspace.reviewScope)) \(workspace.reviewIDs.count) 张")
                     .font(.system(size: 18, weight: .semibold))
                     .accessibilityAddTraits(.isHeader)
                 HStack {
@@ -190,20 +201,23 @@ struct AutoReviewView: View {
 
     private func categories(_ result: ReviewResult) -> some View {
         HStack(spacing: 7) {
-            ForEach(ReviewKind.allCases) { category in
+            ForEach(ReviewKind.categories) { category in
+                let similarity = category == .similar
+                let active = similarity ? kind.isSimilarity : category == kind
+                let count = similarity ? result.similarityCount : result[category].count
                 Button {
-                    workspace.chooseReviewGroup(result[category].first, kind: category)
+                    if !active { workspace.selectCategory(similarity ? result.firstSimilarity : category) }
                 } label: {
                     HStack(spacing: 4) {
-                        Text(category.title)
-                        Text("\(result[category].count) \(category.singlePhoto ? "张" : "组")")
+                        Text(similarity ? "相似" : category.title)
+                        Text("\(count) \(category.singlePhoto ? "张" : "组")")
                             .foregroundStyle(Palette.secondary)
                             .monospacedDigit()
                     }
                     .padding(.horizontal, 7)
                 }
-                .buttonStyle(ControlStyle(height: 34, kind: category == kind ? .selected : .muted))
-                .accessibilityAddTraits(category == kind ? .isSelected : [])
+                .buttonStyle(ControlStyle(height: 34, kind: active ? .selected : .muted))
+                .accessibilityAddTraits(active ? .isSelected : [])
             }
             Spacer()
             if kind.usesComparison {
@@ -631,6 +645,15 @@ struct AutoReviewView: View {
         }
     }
 
+    private var similarityButton: some View {
+        Button { showingSimilarity = true } label: {
+            Label("相似设置 · \(workspace.similaritySettings.summary)", systemImage: "slider.horizontal.3")
+                .padding(.horizontal, 10)
+        }
+        .buttonStyle(ControlStyle(height: 28, kind: .muted))
+        .help("分别调整画面内容、构图和配色的匹配条件")
+    }
+
     private var emptyCategory: some View {
         VStack(spacing: 11) {
             Image(systemName: kind.symbol)
@@ -639,6 +662,10 @@ struct AutoReviewView: View {
                 .accessibilityHidden(true)
             Text(kind == .blur ? "未发现疑似模糊的照片" : "未发现\(kind.title)照片")
                 .font(.system(size: 17, weight: .semibold))
+            if (kind == .composition && !workspace.similaritySettings.composition)
+                || (kind == .palette && !workspace.similaritySettings.palette) {
+                Text("此项已关闭，可在「相似设置」中开启。").foregroundStyle(Palette.secondary)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Palette.canvas)
@@ -709,5 +736,34 @@ private struct ReviewPreview: View {
             preview = data
             loadedKey = key
         }
+    }
+}
+
+struct SimilarityTabs: View {
+    let workspace: Workspace
+    var allowEmpty = true
+    let select: (ReviewKind) -> Void
+
+    var body: some View {
+        HStack(spacing: 5) {
+            ForEach(ReviewKind.similarityTabs) { tab in
+                let count = workspace.reviewResult?[tab].count ?? 0
+                let active = workspace.currentKind == tab
+                Button {
+                    if !active { select(tab) }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: tab.symbol)
+                        Text(tab.title)
+                        Text("\(count) 组").monospacedDigit().foregroundStyle(Palette.secondary)
+                    }
+                    .padding(.horizontal, 10)
+                }
+                .buttonStyle(ControlStyle(height: 28, kind: active ? .selected : .plain))
+                .accessibilityAddTraits(active ? .isSelected : [])
+                .disabled(!allowEmpty && count == 0)
+                .help("\(tab.title) · \(count) 组。同一照片的已确认标记在各页共享。")
+            }
+        }.fixedSize()
     }
 }

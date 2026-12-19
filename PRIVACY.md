@@ -1,8 +1,8 @@
 # PhotoPick 隐私说明 · Privacy
 
-适用于 2.4.0 构建 28 · 2026-12-13
+适用于 2.5.3 构建 41 · 2026-12-19
 
-PhotoPick 在 Mac 上分析你选择的目录及子目录。它使用系统图像框架和 Vision 识别画面特征、人脸位置与眼部细节。当前版本无需账户，没有内置照片上传、第三方统计或遥测服务。选择云同步文件夹、网络卷或外部编辑器时，文件可能由对应服务传输或处理。
+PhotoPick 在 Mac 上分析你选择的目录及子目录。它使用系统图像框架和 Vision 分析画面构图、颜色分布、人脸位置与眼部细节。当前版本无需账户，没有内置照片上传、第三方统计或遥测服务。选择云同步文件夹、网络卷或外部编辑器时，文件可能由对应服务传输或处理。
 
 ## 哪些数据保留在本机
 
@@ -23,7 +23,7 @@ PhotoPick 在 Mac 上分析你选择的目录及子目录。它使用系统图�
 
 ## English
 
-PhotoPick 2.4.0 analyzes the folders you select, including subfolders, on your Mac using system image frameworks and Vision. It measures visual features, face locations and eye detail. The app has no account requirement, built-in photo upload, analytics SDK or telemetry. Cloud folders, network volumes and external editors may transfer files under their own settings.
+PhotoPick 2.5.3 analyzes the folders you select, including subfolders, on your Mac using system image frameworks and Vision. It measures composition, color distribution, face locations and eye detail. The app has no account requirement, built-in photo upload, analytics SDK or telemetry. Cloud folders, network volumes and external editors may transfer files under their own settings.
 
 The paths above contain the local catalog, ratings, edit history, derived features, face regions, previews, file identities, transfer logs and recovery copies. Thumbnails may reveal image content. Settings and shortcuts also use macOS preferences. Quit the app before clearing caches. Back up local work and recovery copies before removing app data. Removing the catalog loses unsynced edits.
 

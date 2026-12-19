@@ -102,7 +102,7 @@ struct ScanResult: Sendable, Codable {
 }
 
 struct ExportResult: Sendable {
-    let folder: URL
+    var folder: URL
     var manifest: URL?
     var verified = Set<String>()
     var copiedCount = 0
@@ -206,18 +206,16 @@ enum PhotoLibrary {
         var suffix = 1
         for photo in photos { try DeliveryManifest.validate(photo.relativePath) }
         let basename = source.path == "/" ? folderLabel : "\(source.lastPathComponent) - \(folderLabel)"
-        let output: URL
-        while true {
-            let name = suffix == 1 ? basename : "\(basename) \(suffix)"
-            let candidate = destination.appendingPathComponent(name, isDirectory: true)
-            do {
-                try manager.createDirectory(at: candidate, withIntermediateDirectories: false)
-                output = candidate
-                break
-            } catch CocoaError.fileWriteFileExists {
-                suffix += 1
-            }
+        guard !basename.contains("/"), basename != ".", basename != "..", !basename.isEmpty else {
+            throw StudioError("交付目录名称无效。")
         }
+        let staging = destination.appendingPathComponent(".photopick-\(UUID())", isDirectory: true)
+        try manager.createDirectory(at: staging, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: staging) }
+        let output = staging.appendingPathComponent("work", isDirectory: true)
+        let ready = staging.appendingPathComponent("ready", isDirectory: true)
+        try manager.createDirectory(at: output, withIntermediateDirectories: false)
+        try manager.createDirectory(at: ready, withIntermediateDirectories: false)
 
         let entries = photos.map {
             (photo: $0, target: output.appendingPathComponent($0.relativePath, isDirectory: false), raw: isRaw($0.url))
@@ -248,8 +246,6 @@ enum PhotoLibrary {
                 try manager.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
                 if !preserve, original == nil, !raw, let rating, PhotoRatingMetadata.writeEmbedded(rating, from: photo.url, to: target) {
                     embedded.insert(photo.id)
-                    result.copiedCount += 1
-                    result.ratedCount += 1
                     continue
                 }
                 if embedJPEG, original != nil, ["jpg", "jpeg", "jpe"].contains(photo.url.pathExtension.lowercased()), let rating {
@@ -261,16 +257,12 @@ enum PhotoLibrary {
                 } else {
                     try manager.copyItem(at: photo.url, to: target)
                 }
-                result.copiedCount += 1
             } catch {
                 result.failures.append(photo.relativePath)
                 continue
             }
 
-            guard original != nil || (!preserve && rating != nil) else {
-                if rating != nil { result.ratedCount += 1 }
-                continue
-            }
+            guard original != nil || (!preserve && rating != nil) else { continue }
             let sidecar = target.deletingPathExtension().appendingPathExtension("xmp")
             let shortPath = sidecar.path.lowercased()
             let siblings = stemCounts[shortPath] ?? []
@@ -291,11 +283,6 @@ enum PhotoLibrary {
                     try PhotoRatingMetadata.writeSidecar(rating, merging: original, to: destination)
                 }
                 written[photo.id] = destination
-                result.sidecarCount += 1
-                if rating != nil {
-                    result.ratedCount += 1
-                    result.sidecarRatingCount += 1
-                }
             } catch {
                 result.ratingFailures.append(photo.relativePath)
             }
@@ -316,25 +303,50 @@ enum PhotoLibrary {
                         throw StudioError("导出副本内嵌评分不一致")
                     }
                 }
+                var sideDigest: String?
                 if let side = written[photo.id] {
                     let sourceURL = sourceSidecars?[photo.id]
                     if let sourceURL, let version = versions[photo.id], FileStamp(sourceURL) != version { throw StudioError("XMP 已变化") }
                     let sideHash = try FileProof.digest(side)
                     if let sourceURL, edited?.contains(photo.id) == false, try FileProof.digest(sourceURL) != sideHash { throw StudioError("XMP 校验失败") }
                     if let expected, edited?.contains(photo.id) != false, PhotoRatingMetadata.readSidecar(side) != expected { throw StudioError("评分校验失败") }
-                    try receipt.record(side, in: output, digest: sideHash, kind: .xmp)
+                    sideDigest = sideHash
                 }
                 try receipt.record(target, in: output, digest: digest,
                                    kind: embedded.contains(photo.id) ? .embeddedRating : .original, rating: expected)
+                if let side = written[photo.id], let sideDigest {
+                    try receipt.record(side, in: output, digest: sideDigest, kind: .xmp)
+                    result.sidecarCount += 1
+                    if expected != nil { result.sidecarRatingCount += 1 }
+                }
                 result.verified.insert(photo.id)
+                result.copiedCount += 1
+                if expected != nil { result.ratedCount += 1 }
             } catch {
                 result.failures.append(photo.id)
                 receipt.failures.append(.verification)
             }
         }
-        let manifest = output.appendingPathComponent("交付清单.json")
-        try receipt.save(to: manifest)
-        result.manifest = manifest
+        // Only manifest entries reach the deliverable. A move or manifest failure
+        // leaves the entire unpublished batch in our temporary directory.
+        for entry in receipt.entries {
+            let target = ready.appendingPathComponent(entry.path)
+            try manager.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try manager.moveItem(at: output.appendingPathComponent(entry.path), to: target)
+        }
+        try receipt.save(to: ready.appendingPathComponent("交付清单.json"))
+        while true {
+            let name = suffix == 1 ? basename : "\(basename) \(suffix)"
+            let candidate = destination.appendingPathComponent(name, isDirectory: true)
+            do {
+                try manager.moveItem(at: ready, to: candidate)
+                result.folder = candidate
+                result.manifest = candidate.appendingPathComponent("交付清单.json")
+                break
+            } catch CocoaError.fileWriteFileExists {
+                suffix += 1
+            }
+        }
         return result
     }
 }

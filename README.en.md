@@ -5,19 +5,23 @@
 
 ![PhotoPick showing a grid of sailboats, star ratings, a histogram and a photo inspector](docs/images/library.png)
 
-**2.4.0 preview · macOS 14+ · Apple Silicon · Simplified Chinese interface**
+**2.5.3 preview · macOS 14+ · Apple Silicon · Simplified Chinese interface**
 
-PhotoPick is a native photo culling app built with SwiftUI and AppKit. Open a folder, group similar shots and bursts, then compare the same detail side by side. Read ratings from embedded metadata or XMP sidecars and export just the frames rated four stars or higher.
+PhotoPick is a native photo culling app built with SwiftUI and AppKit. Open a folder, group shots by scene, composition, color distribution or burst, then compare the same detail side by side. Read ratings from embedded metadata or XMP sidecars and export just the frames rated four stars or higher.
 
 ## Try a burst
 
-1. Press `⌘O` to open a folder and `⇧⌘A` to start review. Choose 相似 (similar shots) or 连拍 (bursts).
+1. Press `⌘O` to open a folder and `⇧⌘A` to start review. Choose 相似 (similar shots) or 连拍 (bursts). Scene, composition and color matches have separate tabs, also available in multi-image review with `M`. Open 相似设置 to adjust composition and color matching with separate sliders. Move right for stricter matches or switch either option off.
 2. Press `1` for the left frame or `2` for the right. The winner stays on the left as the next challenger appears. Only the final winner gets a keep flag.
 3. Use `⌘Z` to undo, `H` to revisit an earlier decision, or click a rejected thumbnail to put it back in the running.
 
 ![Five-frame review showing a right pick, an undo, a different choice and the final keeper](docs/images/review.gif)
 
 The screenshots and animation show the real app with procedurally drawn sample images. The animation adds a keyboard guide below the app. [View a still comparison](docs/images/compare.png).
+
+## Review in passes
+
+Open the pass panel with `⇧⌘D` and start the first pass from the current filter. Press `⌘↩` to carry the keepers into the next pass as undecided photos, or resume its saved progress. In the second pass, press `⌥1–5` to rate a single photo, mark it reviewed and advance. All Photos clears filters within the current pass. Linked passes follow earlier picks. Each pass tracks flags, skips and review history independently. Stars and color labels stay shared. Use `⇧⌘E` to export this pass’s keepers.
 
 ## Build and run
 

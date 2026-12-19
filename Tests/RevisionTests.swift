@@ -38,6 +38,9 @@ extension Regression {
         w.mark(.keep)
         w.beginPass("复选")
         w.undo()
+        check(w.workflow.passes["初筛"]!.completed.contains(p.id) && w.status(p) == .pending, "fresh pass cannot undo earlier pass")
+        w.resumePass("初筛")
+        w.undo()
         check(w.workflow.passes["初筛"]!.skipped.contains(p.id) && w.workflow.passes["初筛"]!.completed.isEmpty, "undo restores original skip")
         w.redo()
         check(w.workflow.passes["初筛"]!.completed.contains(p.id) && w.workflow.passes["复选"]!.completed.isEmpty, "redo isolated to original pass")
@@ -113,7 +116,7 @@ extension Regression {
         check(resumed.reviewActions.count == 1 && resumed.rating(chosen) == .three, "library redo restores review history")
         resumed.undo()
         check(resumed.reviewActions.isEmpty, "library undo removes review history")
-        resumed.beginPass("精修")
+        resumed.beginPass("精修", fromCurrentFilter: true)
         let old = resumed.selectedPhoto!
         resumed.advancePass(skip: false)
         let skipped = resumed.selectedPhoto!

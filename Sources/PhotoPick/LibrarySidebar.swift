@@ -12,8 +12,8 @@ struct LibrarySidebar: View {
                     }.menuStyle(.borderlessButton).padding(.horizontal,10).frame(height:36)
                     heading("我的照片")
                     ForEach(PhotoFilter.allCases) { filter in
-                        item(filter.title, icon: symbol(filter), count: workspace.count(filter), active: workspace.filter == filter) {
-                            if filter == .all { workspace.clearFilters() }
+                        item(workspace.filterTitle(filter), icon: symbol(filter), count: workspace.count(filter), active: workspace.filter == filter) {
+                            if filter == .all { workspace.showAllPhotos() }
                             else { workspace.chooseFilter(filter) }
                         }
                     }
@@ -70,7 +70,7 @@ struct LibrarySidebar: View {
             let total = workspace.count(.all)
             let done = total - workspace.count(.pending)
             VStack(spacing: 6) {
-                HStack { Text("选片进度"); Spacer(); Text("\(done) / \(total)") }
+                HStack { Text(workspace.workflow.stage.map { $0 + "进度" } ?? "选片进度"); Spacer(); Text("\(done) / \(total)") }
                     .foregroundStyle(Palette.secondary).font(.caption).monospacedDigit()
                 ProgressView(value: Double(done), total: Double(max(1, total))).tint(Palette.accent)
             }.padding(15)
@@ -106,7 +106,10 @@ struct LibrarySidebar: View {
 struct FilterMenu: View {
     let workspace: Workspace
     var body: some View {
-        Button("清除全部筛选", action: workspace.clearFilters)
+        Button("清除全部筛选", action: workspace.showAllPhotos)
+        if workspace.workflow.stage != nil {
+            Button("退出分轮选片", action: workspace.clearFilters)
+        }
         Picker("评分", selection: Binding(get: { workspace.ratingFilter }, set: workspace.chooseRatingFilter)) {
             Text("全部评分").tag(RatingFilter.all)
             Text("未评分").tag(RatingFilter.unrated)

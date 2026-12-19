@@ -121,6 +121,7 @@ private struct WallTile: View {
         let selected = grid && !workspace.gridSelection.isEmpty
             ? workspace.gridSelection.contains(photo.id) : workspace.selectedID == photo.id
         let status = workspace.status(photo)
+        let reviewed = status == .pending && workspace.isReviewed(photo)
         let rating = workspace.rating(photo)
         let label = workspace.label(photo)
         Button {
@@ -141,6 +142,7 @@ private struct WallTile: View {
                             if label != .none { Circle().fill(label.tint).frame(width: 9, height: 9) }
                             if rating == .rejected { Text("−1") } else if rating != .unrated { Text(String(repeating: "★", count: rating.rawValue)) }
                             if status != .pending { Image(systemName: status == .keep ? "flag.fill" : "flag.slash") }
+                            else if reviewed { Image(systemName: "checkmark.circle") }
                             if workspace.pairs[photo.id] != nil { Image(systemName: "link") }
                         }
                         .lineLimit(1).minimumScaleFactor(0.65).font(.system(size: grid ? 12 : 9))
@@ -161,7 +163,7 @@ private struct WallTile: View {
             workspace.select(photo.id)
             workspace.mode = .preview
         })
-        .accessibilityLabel("\(photo.name)，\(status.title)，\(rating.title)")
+        .accessibilityLabel("\(photo.name)，\(reviewed ? "已审阅" : status.title)，\(rating.title)")
         .accessibilityAddTraits(selected ? .isSelected : [])
         .help(grid ? "\(photo.relativePath) · ⌘ 多选 · ⇧ 连选" : photo.relativePath)
         .contextMenu {

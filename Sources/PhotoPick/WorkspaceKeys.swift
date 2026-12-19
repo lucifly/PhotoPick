@@ -61,6 +61,7 @@ final class WorkspaceKeys {
     let review = CanvasKeys()
     let quick = CanvasKeys()
     let survey = CanvasKeys()
+    let toggleSurveyFullScreen = PassthroughSubject<Void, Never>()
 }
 
 enum LibraryAction: Hashable {
@@ -92,7 +93,7 @@ struct LibraryKey: Identifiable {
         [
             .init("搜索照片", "f", .command, .search), .init("选片面板", "i", .command, .inspector),
             .init("在 Finder 中显示所选", "r", [.option, .command], .reveal),
-            .init("清除全部筛选", "f", [.command, .shift], .clear),
+            .init("清除筛选并退出轮次", "f", [.command, .shift], .clear),
             .init("只看保留", "k", .command, .filter(.keep)), .init("只看淘汰", "j", .command, .filter(.reject)),
             .init("只看未筛选", "u", .command, .filter(.pending)), .init("只看未评分", "0", [.option, .command], .unscored),
         ] + (1...5).map { .init("筛选 \($0) 星及以上", Character(String($0)), [.command, .option], .stars($0)) }
@@ -172,7 +173,7 @@ extension Workspace {
             var index = (selectionIndex ?? 0) + step
             while visiblePhotos.indices.contains(index) {
                 let item = visiblePhotos[index]
-                if item.id != referenceID && status(item) == .pending {
+                if item.id != referenceID && status(item) == .pending && !isReviewed(item) {
                     select(item.id)
                     break
                 }
@@ -239,6 +240,10 @@ extension Workspace {
             }
         }
         guard libraryActive else { return false }
+        if mods == .command, (code == 36 || code == 76), workflow.stage != nil {
+            if !repeated { enterNextStage() }
+            return true
+        }
         if let binding = LibraryKey.lookup(letter, flags: mods) {
             if !repeated { runLibraryAction(binding.action) }
             return true

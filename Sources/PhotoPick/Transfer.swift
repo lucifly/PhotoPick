@@ -38,6 +38,7 @@ struct TransferPlan: Sendable {
         let name: String
         let stamp: FileStamp
         let digest: String
+        let xmpOwner: String?
         var id: String { source.path }
     }
     let source: URL
@@ -52,8 +53,8 @@ struct TransferPlan: Sendable {
     static func plan(source: URL, main: URL, backup: URL?, prefix: String) throws -> Self {
         let root = source.resolvingSymlinksInPath().standardizedFileURL
         let outputs = ([main] + [backup].compactMap { $0 }).map { $0.resolvingSymlinksInPath().standardizedFileURL }
-        guard !prefix.contains("/"), !prefix.contains(":"), prefix.count < 100 else {
-            throw StudioError("前缀不能包含路径分隔符且须少于 100 字。")
+        guard !prefix.hasPrefix("."), !prefix.contains("/"), !prefix.contains(":"), prefix.count < 100 else {
+            throw StudioError("前缀不能以点开头或包含路径分隔符，且须少于 100 字。")
         }
         guard outputs.allSatisfy({ !FileProof.overlap($0, root) }),
             outputs.count == 1 || !FileProof.overlap(outputs[0], outputs[1])
@@ -61,7 +62,6 @@ struct TransferPlan: Sendable {
         let destinations = try outputs.map(DirectoryProof.init)
         let scan = try PhotoLibrary.scan(root)
         guard scan.unreadableCount == 0, !scan.photos.isEmpty else { throw StudioError("没有找到照片或部分目录不可读，请检查权限。") }
-        let base = root.pathComponents.count
         let groups = Dictionary(grouping: scan.photos) { $0.url.deletingPathExtension().path.lowercased() }
         var files = [File]()
         var duplicate = [String]()
@@ -76,13 +76,15 @@ struct TransferPlan: Sendable {
             var candidates = [File]()
             for photo in group {
                 let side = companions[photo.id]
-                if side?.ambiguous == true { conflicts.append("XMP 归属不明 · " + photo.id) }
+                if side?.ambiguous == true || (side?.full != nil && side?.short != nil) {
+                    conflicts.append("XMP 归属不明 · " + photo.id)
+                }
                 let related = [side?.full, side?.short].compactMap { $0 }.filter { assigned.insert($0).inserted }
                 for url in [photo.url] + related {
-                    let pieces = url.pathComponents.dropFirst(base).dropLast()
-                    let name = (Array(pieces) + [prefix + url.lastPathComponent]).joined(separator: "/")
+                    let name = (photo.subfolder as NSString).appendingPathComponent(prefix + url.lastPathComponent)
                     guard let stamp = FileStamp(url) else { throw StudioError("文件已变动。") }
-                    candidates.append(File(source: url, name: name, stamp: stamp, digest: try FileProof.digest(url)))
+                    candidates.append(File(source: url, name: name, stamp: stamp, digest: try FileProof.digest(url),
+                                           xmpOwner: url == photo.url ? nil : prefix + photo.name))
                 }
             }
             let signature = candidates.map {
@@ -108,12 +110,85 @@ struct TransferPlan: Sendable {
             files += candidates
         }
         for url in scan.sidecars where !assigned.contains(url) { conflicts.append("未匹配的 XMP · " + url.lastPathComponent) }
+        for output in outputs {
+            for (directory, batch) in batches(files, in: output) {
+                guard directory.resolvingSymlinksInPath().standardizedFileURL.path == directory.standardizedFileURL.path else {
+                    conflicts.append("目标目录路径异常 · " + directory.path)
+                    continue
+                }
+                let changes = try ownershipChanges(in: directory, adding: batch)
+                conflicts += changes.map { "XMP 归属冲突 · " + directory.appendingPathComponent($0).path + " · 请更换前缀或目录" }
+            }
+        }
         let capacity = outputs.map {
             (try? $0.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity).map(Int64.init)
         }
         return Self(
             source: root, roots: outputs, destinations: destinations, files: files, duplicates: duplicate,
             conflicts: conflicts, capacity: capacity)
+    }
+
+    private static func batches(_ files: [File], in root: URL) -> [URL: [File]] {
+        Dictionary(grouping: files) { root.appendingPathComponent($0.name).deletingLastPathComponent() }
+    }
+
+    // Compare both sides of the merge. An orphan XMP acquiring an owner is a change too.
+    private static func ownershipChanges(in directory: URL, adding batch: [File]) throws -> [String] {
+        let fm = FileManager.default
+        let names = fm.fileExists(atPath: directory.path) ? try fm.contentsOfDirectory(atPath: directory.path) : []
+        let existing = Set(names.filter { !$0.hasPrefix(".") })
+        let incoming = batch.map { ($0.name as NSString).lastPathComponent }
+        let merged = existing.union(incoming)
+        let sidecars = merged.filter { ($0 as NSString).pathExtension.lowercased() == "xmp" }
+        guard !sidecars.isEmpty else { return [] }
+        func owners(_ names: Set<String>) -> [String: Set<String>] {
+            var photos = [Photo]()
+            var sides = [URL]()
+            for name in names {
+                let url = directory.appendingPathComponent(name, isDirectory: false)
+                if url.pathExtension.lowercased() == "xmp" { sides.append(url) }
+                else if PhotoLibrary.isPhoto(url) { photos.append(Photo(url: url, relativePath: name, byteCount: nil, modified: nil)) }
+            }
+            var result = [String: Set<String>]()
+            for (name, side) in PhotoRatingMetadata.companions(for: photos, sidecars: sides) {
+                for url in [side.full, side.short].compactMap({ $0 }) {
+                    result[url.lastPathComponent, default: []].insert(name)
+                }
+            }
+            return result
+        }
+        let before = owners(existing)
+        let after = owners(merged)
+        var changed = Set(sidecars.filter { existing.contains($0) && before[$0] != after[$0] })
+        for file in batch {
+            let name = (file.name as NSString).lastPathComponent
+            if let owner = file.xmpOwner, after[name] != [owner] { changed.insert(name) }
+        }
+        // A full and a short sidecar can both still point to the same photo.
+        // Adding the second one changes read precedence and blocks rating sync.
+        var byPhoto = [String: [String]]()
+        for (side, owners) in after {
+            if owners.count > 1 && before[side] != owners { changed.insert(side) }
+            for owner in owners { byPhoto[owner, default: []].append(side) }
+        }
+        for sides in byPhoto.values where sides.count > 1 {
+            changed.formUnion(sides.filter { !existing.contains($0) })
+        }
+        return changed.sorted()
+    }
+
+    // Re-read the target inventory if anything changed since the last verified move.
+    private struct DirectoryVersion: Equatable {
+        var inode: UInt64
+        var seconds: Int
+        var nanos: Int
+        init(_ url: URL) throws {
+            var s = stat()
+            guard lstat(url.path, &s) == 0, s.st_mode & S_IFMT == S_IFDIR else { throw StudioError("目标目录不可用。") }
+            inode = s.st_ino
+            seconds = s.st_mtimespec.tv_sec
+            nanos = s.st_mtimespec.tv_nsec
+        }
     }
 
     func run(
@@ -124,7 +199,14 @@ struct TransferPlan: Sendable {
         var receipt = TransferReceipt()
         try receipt.save(to: log)
         let manager = FileManager.default
-        for file in files {
+        let batches = roots.map { Self.batches(files, in: $0) }
+        var validated = [URL: DirectoryVersion]()
+        var verified = [URL: FileStamp]()
+        let scratch = ".photopick-\(UUID())"
+        var staging = Set<URL>()
+        defer { for url in staging { _ = rmdir(url.path) } }
+        // Never publish a sidecar for a failed photo.
+        for file in files.filter({ $0.xmpOwner == nil }) + files.filter({ $0.xmpOwner != nil }) {
             for (index, root) in roots.enumerated() {
                 if Task.isCancelled {
                     receipt.failures.append("已暂停，可按原计划重试")
@@ -141,13 +223,32 @@ struct TransferPlan: Sendable {
                     else {
                         throw StudioError("源文件变化、目标未连接或路径不安全")
                     }
+                    let directory = target.deletingLastPathComponent()
+                    try manager.createDirectory(at: directory, withIntermediateDirectories: true)
+                    let temp = directory.appendingPathComponent(scratch, isDirectory: true)
+                    if !staging.contains(temp) {
+                        try manager.createDirectory(at: temp, withIntermediateDirectories: false)
+                        staging.insert(temp)
+                    }
+                    func validateOwnership() throws {
+                        if let name = file.xmpOwner, !manager.fileExists(atPath: target.path) {
+                            let owner = directory.appendingPathComponent(name)
+                            guard let stamp = verified[owner], FileStamp(owner) == stamp else { throw StudioError("所属照片未通过校验") }
+                        }
+                        let version = try DirectoryVersion(directory)
+                        if validated[directory] != version {
+                            guard let batch = batches[index][directory],
+                                  try Self.ownershipChanges(in: directory, adding: batch).isEmpty,
+                                  try DirectoryVersion(directory) == version else { throw StudioError("目标目录已变化，请重新预检 XMP 归属") }
+                            validated[directory] = version
+                        }
+                    }
+                    try validateOwnership()
                     if manager.fileExists(atPath: target.path) {
                         guard try FileProof.digest(target) == file.digest else { throw StudioError("同名文件内容不同，未覆盖") }
                         entry.result = "已存在且校验一致"
                     } else {
-                        let directory = target.deletingLastPathComponent()
-                        try manager.createDirectory(at: directory, withIntermediateDirectories: true)
-                        let stage = directory.appendingPathComponent(".photopick-\(UUID())")
+                        let stage = temp.appendingPathComponent(UUID().uuidString)
                         defer { try? manager.removeItem(at: stage) }
                         try copy(file.source, stage)
                         guard FileStamp(file.source) == file.stamp, try FileProof.digest(stage) == file.digest,
@@ -157,9 +258,12 @@ struct TransferPlan: Sendable {
                         else {
                             throw StudioError("复制校验失败")
                         }
+                        try validateOwnership()
                         try manager.moveItem(at: stage, to: target)
+                        validated[directory] = try DirectoryVersion(directory)
                         entry.result = "复制并校验"
                     }
+                    verified[target] = FileStamp(target)
                 } catch {
                     entry.result = "失败 · \(error.localizedDescription)"
                     receipt.failures.append(target.path + " · " + entry.result)

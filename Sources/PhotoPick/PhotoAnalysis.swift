@@ -4,14 +4,20 @@ import Foundation
 import Vision
 
 enum ReviewKind: String, Codable, CaseIterable, Identifiable, Sendable {
-    case duplicates, similar, burst, blur, portrait, exposure
+    case duplicates, similar, composition, palette, burst, blur, portrait, exposure
+
+    static let similarityTabs: [Self] = [.similar, .composition, .palette]
+    static let categories: [Self] = [.duplicates, .similar, .burst, .blur, .portrait, .exposure]
+    var isSimilarity: Bool { Self.similarityTabs.contains(self) }
 
     var id: Self { self }
 
     var title: String {
         switch self {
         case .duplicates: "重复"
-        case .similar: "相似"
+        case .similar: "画面相似"
+        case .composition: "构图相似"
+        case .palette: "配色相似"
         case .burst: "连拍"
         case .blur: "疑似模糊"
         case .portrait: "人像"
@@ -23,6 +29,8 @@ enum ReviewKind: String, Codable, CaseIterable, Identifiable, Sendable {
         switch self {
         case .duplicates: "square.on.square"
         case .similar: "square.stack"
+        case .composition: "viewfinder"
+        case .palette: "paintpalette"
         case .burst: "bolt"
         case .blur: "camera.filters"
         case .portrait: "person.crop.square"
@@ -30,12 +38,13 @@ enum ReviewKind: String, Codable, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    var usesComparison: Bool { self == .similar || self == .burst }
+    var usesComparison: Bool { isSimilarity || self == .burst }
 }
 
 struct ReviewGroup: Identifiable, Sendable {
     let photos: [Photo]
     let recommendedID: Photo.ID?
+    var similarity: SimilarityBasis?
 
     var id: Photo.ID { photos[0].id }
 
@@ -71,6 +80,10 @@ struct PortraitInfo: Codable, Sendable {
 struct ReviewResult: Sendable {
     let duplicates: [ReviewGroup]
     let similar: [ReviewGroup]
+    let composition: [ReviewGroup]
+    let palette: [ReviewGroup]
+    var similarityCount: Int { similar.count + composition.count + palette.count }
+    var firstSimilarity: ReviewKind { ReviewKind.similarityTabs.first { !self[$0].isEmpty } ?? .similar }
     let burst: [ReviewGroup]
     let blur: [ReviewGroup]
     let unanalysedCount: Int
@@ -84,6 +97,8 @@ struct ReviewResult: Sendable {
         switch kind {
         case .duplicates: duplicates
         case .similar: similar
+        case .composition: composition
+        case .palette: palette
         case .burst: burst
         case .blur: blur
         case .portrait: portrait
@@ -92,7 +107,7 @@ struct ReviewResult: Sendable {
     }
 
     var firstKind: ReviewKind {
-        [.similar, .burst, .duplicates, .blur, .portrait, .exposure].first { !self[$0].isEmpty } ?? .similar
+        [firstSimilarity, .burst, .duplicates, .blur, .portrait, .exposure].first { !self[$0].isEmpty } ?? .similar
     }
 }
 
@@ -100,6 +115,7 @@ struct AnalysisProgress: Sendable {
     enum Stage: String, Sendable {
         case duplicates = "查找重复文件"
         case photos = "分析相似度和清晰度"
+        case visual = "比对构图和颜色分布"
     }
 
     let stage: Stage
@@ -111,6 +127,7 @@ enum PhotoAnalysis {
     private struct ImageFeatures: Codable, Sendable {
         let hash: UInt64?
         let composition: [UInt8]?
+        let palette: Data?
         let archivedPrint: Data?
         let portrait: PortraitInfo?
         let focus: Focus?
@@ -189,6 +206,7 @@ enum PhotoAnalysis {
 
     static func scan(
         _ photos: [Photo], cacheURL: URL? = nil, catalog: Set<Photo.ID>? = nil, concurrency: Int = 3,
+        similarity: SimilaritySettings = SimilaritySettings(),
         progress: @Sendable (AnalysisProgress) async -> Void = { _ in }
     ) async throws -> ReviewResult {
         var ticker = ProgressTicker()
@@ -230,7 +248,8 @@ enum PhotoAnalysis {
         var duplicateResults: [ReviewGroup] = []
         var blurResults: [ReviewGroup] = []
         var unanalysed = 0
-        let pending = families.map { $0.photos[0] }.filter { cache[$0.id]?.features == nil }
+        // Older caches have no palette. Refresh them once, retaining file digests.
+        let pending = families.map { $0.photos[0] }.filter { cache[$0.id]?.features?.palette == nil }
         reused = families.count - pending.count
         let total = pending.count + families.count
         await ticker.report(.photos, 0, total, to: progress)
@@ -300,7 +319,8 @@ enum PhotoAnalysis {
                         guard let reference = families[candidate].features,
                               let distance = similarDistance(
                                 features, reference, families[index].print, families[candidate].print,
-                                nearby: index - candidate <= 8 && copies[0].subfolder == families[candidate].photos[0].subfolder
+                                nearby: index - candidate <= 8 && copies[0].subfolder == families[candidate].photos[0].subfolder,
+                                level: similarity.level
                               ) else { continue }
                         if distance < (match?.distance ?? .infinity) {
                             match = (candidate, distance)
@@ -314,6 +334,9 @@ enum PhotoAnalysis {
                             anchorBuckets[key, default: []].append(index)
                         }
                     }
+                } else {
+                    // Equal-luminance colors can carry useful information without a scene hash.
+                    groupMembers[index] = [index]
                 }
             } else {
                 unanalysed += copies.count
@@ -322,18 +345,84 @@ enum PhotoAnalysis {
         }
 
         try Task.checkCancellation()
-        var similarResults: [ReviewGroup] = []
-        for anchor in groupMembers.keys.sorted() {
-            guard let members = groupMembers[anchor], members.count > 1 else { continue }
-            similarResults.append(reviewGroup(members, in: families))
-        }
+        let scenes = try reviewGroups(groupMembers, in: families, basis: .scene)
+        let visual = try await visualGroups(in: families, settings: similarity, progress: progress)
         let portraitPhotos = photos.filter { portraits[$0.id] != nil }
         let ordered = [true, false].flatMap { flag in portraitPhotos.filter { portraits[$0.id]?.needsReview == flag } }
         return ReviewResult(
-            duplicates: duplicateResults, similar: similarResults, burst: try burstGroups(in: families),
+            duplicates: duplicateResults, similar: scenes, composition: visual.composition, palette: visual.palette,
+            burst: try burstGroups(in: families),
             blur: blurResults, unanalysedCount: unanalysed,
             portrait: ordered.map { ReviewGroup(photos: [$0], recommendedID: nil) }, faces: portraits, reused: reused, exposure: exposure, quality: quality
         )
+    }
+
+    // Separate anchor indexes let the same photo match one group by layout
+    // and another by palette. Never pull in a whole scene on one member's match.
+    private struct VisualIndex {
+        var groups: [Int: [Int]] = [:]
+        private var anchors: [Int: VisualSimilarity] = [:]
+        private var buckets: [Int: [Int]] = [:]
+
+        mutating func add(_ index: Int, _ visual: VisualSimilarity, key: UInt64?,
+                          score: (Int, VisualSimilarity) -> Float?) throws {
+            guard let key else { return }
+            var candidates = matchingAnchors(key, in: buckets)
+            for nearby in max(0, index - 8)..<index where anchors[nearby] != nil { candidates.insert(nearby) }
+            var best: (index: Int, score: Float)?
+            for candidate in candidates.sorted() {
+                try Task.checkCancellation()
+                guard let anchor = anchors[candidate], let value = score(candidate, anchor) else { continue }
+                if value > (best?.score ?? 0) { best = (candidate, value) }
+            }
+            if let best {
+                groups[best.index, default: []].append(index)
+            } else {
+                groups[index] = [index]
+                anchors[index] = visual
+                for band in bandKeys(key) { buckets[band, default: []].append(index) }
+            }
+        }
+    }
+
+    private static func visualGroups(
+        in families: [Family], settings: SimilaritySettings,
+        progress: @Sendable (AnalysisProgress) async -> Void
+    ) async throws -> (composition: [ReviewGroup], palette: [ReviewGroup]) {
+        guard settings.composition || settings.palette else { return ([], []) }
+        var ticker = ProgressTicker()
+        await ticker.report(.visual, 0, families.count, to: progress)
+        let limits = SimilaritySettings.Limits(settings)
+        var composition = VisualIndex()
+        var palette = VisualIndex()
+        for index in families.indices {
+            try Task.checkCancellation()
+            if let features = families[index].features {
+                let visual = VisualSimilarity(
+                    thumbnail: settings.composition ? features.composition : nil,
+                    palette: settings.palette ? features.palette : nil
+                )
+                try composition.add(index, visual, key: visual.edgeKey) { candidate, anchor in
+                    guard let reference = families[candidate].features,
+                          abs(log(features.aspect / reference.aspect)) <= 0.30 else { return nil }
+                    return visual.layoutScore(anchor, limits: limits)
+                }
+                try palette.add(index, visual, key: visual.colorKey) { _, anchor in
+                    visual.colorScore(anchor, limits: limits)
+                }
+            }
+            await ticker.report(.visual, index + 1, families.count, to: progress)
+        }
+        return (try reviewGroups(composition.groups, in: families, basis: .composition),
+                try reviewGroups(palette.groups, in: families, basis: .palette))
+    }
+
+    private static func reviewGroups(_ groups: [Int: [Int]], in families: [Family], basis: SimilarityBasis) throws -> [ReviewGroup] {
+        try groups.keys.sorted().compactMap { index in
+            try Task.checkCancellation()
+            guard let members = groups[index], members.count > 1 else { return nil }
+            return reviewGroup(members, in: families, similarity: basis)
+        }
     }
 
     private static func burstGroups(in unique: [Family]) throws -> [ReviewGroup] {
@@ -380,12 +469,13 @@ enum PhotoAnalysis {
 
     private static func visuallyMatches(_ first: Int, _ second: Int, in families: [Family]) -> Bool {
         guard let left = families[first].features, let right = families[second].features else { return false }
-        return similarDistance(left, right, families[first].print, families[second].print, nearby: true) != nil
+        // Burst membership is independent of the user's similarity settings.
+        return similarDistance(left, right, families[first].print, families[second].print, nearby: true, level: .standard) != nil
     }
 
-    private static func reviewGroup(_ members: [Int], in families: [Family]) -> ReviewGroup {
+    private static func reviewGroup(_ members: [Int], in families: [Family], similarity: SimilarityBasis? = nil) -> ReviewGroup {
         let best = members.dropFirst().reduce(members[0]) { preferred($1, over: $0, in: families) ? $1 : $0 }
-        return ReviewGroup(photos: members.flatMap { families[$0].photos }, recommendedID: families[best].photos[0].id)
+        return ReviewGroup(photos: members.flatMap { families[$0].photos }, recommendedID: families[best].photos[0].id, similarity: similarity)
     }
 
     private static func fileDigest(_ url: URL) throws -> SHA256.Digest {
@@ -426,7 +516,8 @@ enum PhotoAnalysis {
         let (area, overflow) = width.multipliedReportingOverflow(by: height)
         let archived = featurePrint.flatMap { try? NSKeyedArchiver.archivedData(withRootObject: $0, requiringSecureCoding: true) }
         return ImageFeatures(
-            hash: hash, composition: hash == nil ? nil : compositionThumbnail(image),
+            hash: hash, composition: rgbThumbnail(image, edge: 16),
+            palette: rgbThumbnail(image, edge: 64).map(VisualSimilarity.palette) ?? Data(),
             archivedPrint: archived, portrait: detailedPortrait(image, photo: photo), focus: focus,
             aspect: Double(width) / Double(max(1, height)),
             area: overflow ? Int.max : area, clipping: grayscale(image, width: 128, height: 128).map(Clipping.init)
@@ -501,20 +592,26 @@ enum PhotoAnalysis {
         return (left?.area ?? 0) > (right?.area ?? 0)
     }
 
-    private static func similarDistance(_ lhs: ImageFeatures, _ rhs: ImageFeatures, _ leftPrint: VNFeaturePrintObservation?, _ rightPrint: VNFeaturePrintObservation?, nearby: Bool) -> Float? {
+    private static func similarDistance(
+        _ lhs: ImageFeatures, _ rhs: ImageFeatures,
+        _ leftPrint: VNFeaturePrintObservation?, _ rightPrint: VNFeaturePrintObservation?,
+        nearby: Bool, level: SimilaritySettings.Level
+    ) -> Float? {
         guard let leftHash = lhs.hash, let rightHash = rhs.hash,
               abs(log(lhs.aspect / rhs.aspect)) <= 0.20 else { return nil }
         let difference = (leftHash ^ rightHash).nonzeroBitCount
-        guard difference <= (nearby ? 19 : 11) else { return nil }
+        let limits = level.scene
+        guard difference <= (nearby ? limits.nearbyBits : 11) else { return nil }
         if let left = leftPrint, let right = rightPrint {
             var distance: Float = 0
-            let limit: Float = difference <= 11 ? 0.48 : 0.28
+            let limit: Float = difference <= 11 ? limits.close : limits.moved
             if (try? left.computeDistance(&distance, to: right)) != nil, distance <= limit {
                 return distance
             }
         }
         // Strong composition matches can survive blur that changes Vision's feature print.
-        guard difference <= 11, let first = lhs.composition, let second = rhs.composition else { return nil }
+        guard difference <= 11, let first = lhs.composition, let second = rhs.composition,
+              first.count == 16 * 16 * 4, second.count == first.count else { return nil }
         var error = 0
         for i in stride(from: 0, to: first.count, by: 4) {
             for channel in 0..<3 {
@@ -522,7 +619,7 @@ enum PhotoAnalysis {
             }
         }
         let meanError = Float(error) / Float(first.count / 4 * 3)
-        return meanError <= 9 ? meanError / 30 : nil
+        return meanError <= limits.pixelError ? meanError / 30 : nil
     }
 
     private static func bandKeys(_ hash: UInt64) -> [Int] {
@@ -607,13 +704,12 @@ enum PhotoAnalysis {
         return Focus(score: score, looksBlurred: score < 0.25 && detail < 5)
     }
 
-    private static func compositionThumbnail(_ image: CGImage) -> [UInt8]? {
-        let edge = 16
+    private static func rgbThumbnail(_ image: CGImage, edge: Int) -> [UInt8]? {
         var pixels = [UInt8](repeating: 0, count: edge * edge * 4)
         let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
             guard let context = CGContext(
                 data: buffer.baseAddress, width: edge, height: edge, bitsPerComponent: 8,
-                bytesPerRow: edge * 4, space: CGColorSpaceCreateDeviceRGB(),
+                bytesPerRow: edge * 4, space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
             ) else { return false }
             let bounds = CGRect(x: 0, y: 0, width: edge, height: edge)

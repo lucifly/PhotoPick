@@ -78,7 +78,7 @@ extension ReviewResult {
                 winner = photo.id
             }
         }
-        return ReviewGroup(photos: group.photos, recommendedID: winner)
+        return ReviewGroup(photos: group.photos, recommendedID: winner, similarity: group.similarity)
     }
     func comparisonHint(_ left: Photo, _ right: Photo, style: ShootingStyle) -> String {
         guard let a = quality[left.id]?.score(style), let b = quality[right.id]?.score(style) else { return "依据不足 · 请核对" }

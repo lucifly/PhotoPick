@@ -128,6 +128,7 @@ struct WorkspaceView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in workspace.flushJournal() }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification)) { _ in workspace.immersive = false }
         .onDisappear { workspace.flushJournal() }
+        .sheet(isPresented: $workspace.similarityPresented) { SimilaritySettingsView(workspace: workspace) }
         .sheet(item: $workspace.studioPanel) { StudioView(workspace:workspace, panel:$0) }
         .sheet(isPresented: $workspace.shortcutsPresented) { ShortcutView(map:workspace.shortcuts, showGuide:workspace.shortcutGuide) }
         .sheet(isPresented: $workspace.backupPresented) { BackupView(workspace: workspace) }
@@ -204,9 +205,11 @@ struct WorkspaceView: View {
             Spacer(minLength: 6)
             Menu {
                 ForEach(ReviewScope.allCases, id: \.self) { scope in
-                    Button("\(scope.rawValue) · \(workspace.scopeCount(scope)) 张") { workspace.beginAnalysis(scope) }
+                    Button("\(workspace.scopeTitle(scope)) · \(workspace.scopeCount(scope)) 张") { workspace.beginAnalysis(scope) }
                         .disabled(workspace.scopeCount(scope) == 0)
                 }
+                Divider()
+                Button("相似设置…") { workspace.similarityPresented = true }
             } label: { Label("自动筛选", systemImage: "sparkle.magnifyingglass") }
                 .menuStyle(.borderlessButton).fixedSize().disabled(!workspace.canReview)
             let scope = workspace.defaultRatingSyncScope
@@ -214,7 +217,7 @@ struct WorkspaceView: View {
                 .disabled(!workspace.canSyncRatings(in: scope))
             Menu {
                 ForEach([Workspace.ExportScope.filtered, .four, .five, .jpeg, .kept], id: \.self) { value in
-                    Button("\(value.title) · \(workspace.exportCount(value)) 张…") { workspace.chooseExportDestination(value) }
+                    Button("\(workspace.exportTitle(value)) · \(workspace.exportCount(value)) 张…") { workspace.chooseExportDestination(value) }
                         .disabled(!workspace.canExport(value))
                 }
             } label: { Label("导出", systemImage: "square.and.arrow.up") }
@@ -241,8 +244,8 @@ struct WorkspaceView: View {
                 eyes.toggle()
                 if eyes { workspace.mode = .preview }
             }.disabled(workspace.selectedPhoto == nil)
-            tool("多图选优 ⇧⌘M", "square.grid.3x3") { workspace.presentSurvey() }
-                .disabled(workspace.visiblePhotos.count < 2 || !workspace.canReview)
+            tool(workspace.bulkCount == 1 ? "请再选一张照片进入多图选优" : "多图选优 ⇧⌘M", "square.grid.3x3") { workspace.presentSurvey() }
+                .disabled(!workspace.canPresentSurvey)
             tool("快捷键速查与自定义  ?", "keyboard") { workspace.shortcutGuide = true; workspace.shortcutsPresented = true }
             Spacer()
             tool("文件与拍摄参数", "info.circle", right && detailsOnly) {
@@ -268,7 +271,7 @@ struct WorkspaceView: View {
         var names: [String] = []
         if let pass = workspace.workflow.stage { names.append(pass) }
         if workspace.rules != CatalogFilter() { names.append("智能筛选") }
-        if workspace.filter != .all { names.append(workspace.filter.title) }
+        if workspace.filter != .all { names.append(workspace.filterTitle(workspace.filter)) }
         if let path = workspace.subfolder { names.append(path.isEmpty ? "根目录" : path) }
         if workspace.ratingFilter != .all { names.append(workspace.ratingFilter.title) }
         if let label = workspace.labelFilter { names.append(label.title) }
@@ -282,9 +285,13 @@ struct WorkspaceView: View {
                 Text(workspace.reference == nil ? photo.name : "同步对比").fontWeight(.semibold).truncationMode(.middle)
             } else if filterTitle.isEmpty { Text("全部照片").font(.system(size: 15, weight: .semibold)) }
             if !filterTitle.isEmpty {
-                Button { search = ""; workspace.clearFilters() } label: {
+                let exitPass = workspace.workflow.stage == filterTitle
+                Button {
+                    search = ""
+                    if exitPass { workspace.clearFilters() } else { workspace.showAllPhotos() }
+                } label: {
                     HStack { Text(filterTitle); Image(systemName: "xmark.circle") }
-                }.buttonStyle(.plain).help("清除筛选")
+                }.buttonStyle(.plain).help(exitPass ? "退出分轮选片" : "清除筛选")
             }
             Spacer(minLength: 3)
             if workspace.hydrating { Text("首批可选 · 正在补齐元数据"); Button("停止"){workspace.stopReading()} }
@@ -294,8 +301,17 @@ struct WorkspaceView: View {
             if workspace.offline { Text("离线 ≤1280 px · 待同步 \(workspace.pendingRatingCount)").foregroundStyle(Palette.rating) }
             else if workspace.readOnly { Text("只读").foregroundStyle(Palette.rating) }
             if workspace.workflow.stage != nil {
-                Button("完成") { workspace.advancePass(skip:false) }
+                Button(workspace.selectedPhoto.map(workspace.isReviewed) == true ? "已审阅" : "完成") {
+                    workspace.advancePass(skip: false)
+                }.help(workspace.workflow.stage == "复选" ? "D 完成并继续，单张评星也会自动完成" : "D 完成并继续")
                 Button("跳过") { workspace.advancePass(skip:true) }
+                if let next = workspace.nextStage {
+                    Button(action: workspace.enterNextStage) {
+                        Label("进入" + next, systemImage: "arrow.right")
+                    }
+                    .disabled(!workspace.canEnterNextStage)
+                    .help("用本轮保留照片开始下一轮，已有进度则继续  ⌘↩")
+                }
             }
             if workspace.linkPairs { Label("配对联动", systemImage: "link").foregroundStyle(Palette.rating).help("评分、标记、标签会联动筛选外的配对照片") }
             if workspace.unreadableCount > 0 { Text("\(workspace.unreadableCount) 项不可读").foregroundStyle(Palette.rating) }
@@ -417,7 +433,7 @@ struct WorkspaceView: View {
                 .foregroundStyle(Palette.secondary)
                 .multilineTextAlignment(.center)
                 .padding(.top, 8)
-            if workspace.folder == nil || workspace.count(.all) == 0 {
+            if workspace.folder == nil || workspace.allPhotos.isEmpty {
                 Button(action: workspace.chooseFolder) {
                     Label("选择文件夹", systemImage: "folder.badge.plus")
                         .padding(.horizontal, 15)
@@ -427,7 +443,11 @@ struct WorkspaceView: View {
                 .padding(.top, 22)
             } else {
                 HStack(spacing: 16) {
-                    Button("清除筛选") { search = ""; workspace.clearFilters() }
+                    if workspace.workflow.active?.ids.isEmpty == true {
+                        Button("退出分轮选片") { search = ""; workspace.clearFilters() }
+                    } else {
+                        Button("清除筛选") { search = ""; workspace.showAllPhotos() }
+                    }
                     if workspace.ratingFilter != .all {
                         Button("清除评分筛选") { workspace.chooseRatingFilter(.all) }
                     }
@@ -449,7 +469,8 @@ struct WorkspaceView: View {
 
     private var emptyDescription: String {
         if workspace.folder == nil { return "从 Finder 拖入文件夹，或选择一个文件夹开始。" }
-        if workspace.count(.all) == 0 { return "在这个文件夹及其子文件夹中未找到可识别的照片。" }
+        if workspace.workflow.active?.ids.isEmpty == true { return "上一轮还没有保留照片。按 ⇧⌘D 返回上一轮选片。" }
+        if workspace.allPhotos.isEmpty { return "在这个文件夹及其子文件夹中未找到可识别的照片。" }
         if !filterTitle.isEmpty { return "当前筛选条件下没有照片。" }
         return "当前没有「\(workspace.filter.title)」的照片。"
     }

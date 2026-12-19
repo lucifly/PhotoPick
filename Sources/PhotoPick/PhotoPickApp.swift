@@ -29,7 +29,7 @@ struct PhotoPickApp: App {
                     .keyboardShortcut("a", modifiers: [.command, .shift])
                     .disabled(!workspace.canReview)
                 Divider()
-                Button("导出保留照片…") { workspace.chooseExportDestination(.kept) }
+                Button(workspace.exportTitle(.kept) + "…") { workspace.chooseExportDestination(.kept) }
                     .keyboardShortcut("e", modifiers: [.command, .shift])
                     .disabled(!workspace.canExport(.kept))
                 Button("导出当前筛选…") { workspace.chooseExportDestination(.filtered) }
@@ -63,14 +63,18 @@ struct PhotoPickApp: App {
             CommandMenu("选片工具") {
                 Button("核对旧进度…") { workspace.recoveryPresented = true }.keyboardShortcut("r",modifiers:[.command,.shift])
                     .disabled(!workspace.canReview || workspace.recoverable.isEmpty)
-                Button(workspace.immersive ? "退出沉浸全屏" : "沉浸全屏") { workspace.toggleImmersive() }
-                    .disabled(workspace.selectedPhoto == nil && !workspace.immersive)
+                if workspace.surveying {
+                    Button("切换多图选优全屏") { workspace.keys.toggleSurveyFullScreen.send(()) }
+                } else {
+                    Button(workspace.immersive ? "退出沉浸全屏" : "沉浸全屏") { workspace.toggleImmersive() }
+                        .disabled(workspace.selectedPhoto == nil && !workspace.immersive)
+                }
                 Button(workspace.reference == nil ? "对比照片" : "退出对比", action: workspace.switchCompare)
                     .keyboardShortcut("c", modifiers: [.shift, .command])
                     .disabled(workspace.visiblePhotos.count < 2 || !workspace.canReview || workspace.immersive)
                 Button("多图选优…") { workspace.presentSurvey() }
                     .keyboardShortcut("m", modifiers: [.command, .shift])
-                    .disabled(!workspace.canReview || workspace.visiblePhotos.count < 2)
+                    .disabled(!workspace.canPresentSurvey)
                 Button("快捷键速查与自定义…") { workspace.shortcutGuide = false; workspace.shortcutsPresented = true }
                     .keyboardShortcut(",", modifiers: .command)
                     .disabled(workspace.utilityPresented || workspace.ratingSyncPresented || workspace.reviewPresented)

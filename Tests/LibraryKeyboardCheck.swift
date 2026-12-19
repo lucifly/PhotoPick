@@ -1,7 +1,30 @@
 import AppKit
 
 extension Regression {
+    private static func surveyAspectCheck() {
+        let pane = CGSize(width: 480, height: 300)
+        let portrait = ComparisonLayout(pane: pane, image: CGSize(width: 2.0 / 3.0, height: 1))
+        check(
+            portrait.imageRect(for: ComparisonViewport()) == CGRect(x: 140, y: 0, width: 200, height: 300),
+            "portrait aspect estimate fits without stretching to a square")
+        let images = [CGSize(width: 640, height: 960), CGSize(width: 960, height: 540),
+                      CGSize(width: 600, height: 600), CGSize(width: 360, height: 900)]
+        let layouts = images.map { ComparisonLayout(pane: pane, image: $0) }
+        let zoom = ZoomKey.increase.apply(to: ComparisonViewport(), layouts: layouts)
+        let moved = zoom.panned(by: CGSize(width: 40, height: 30), from: layouts[0], in: layouts)
+        check(
+            moved != zoom && zip(images, layouts).allSatisfy { image, layout in
+                let fit = layout.imageRect(for: ComparisonViewport())
+                return fit.width <= pane.width && fit.height <= pane.height
+                    && [ComparisonViewport(), zoom, moved].allSatisfy { viewport in
+                        let rect = layout.imageRect(for: viewport.bounded(to: [layout]))
+                        return abs(rect.width / rect.height - image.width / image.height) < 0.000001
+                    }
+            }, "each survey pane preserves its own aspect through fit, linked zoom and pan")
+    }
+
     @MainActor static func libraryKeyboardCheck(_ root: URL) async throws {
+        surveyAspectCheck()
         let suite = "LibraryKeys-\(UUID())"
         let preferences = UserDefaults(suiteName: suite)!
         defer { preferences.removePersistentDomain(forName: suite) }
@@ -28,6 +51,13 @@ extension Regression {
                 && SheetKey.decode(code: 35, text: "P", modifiers: .shift) == .shifted("p")
                 && SheetKey.decode(code: 124, text: "", modifiers: [.option, .function]) == .pending(1),
             "survey and review navigation decoded separately")
+        check(
+            SheetKey.decode(code: 3, text: "f", modifiers: [.control, .command], survey: true) == .fullScreen
+                && SheetKey.decode(code: 3, text: "f", modifiers: [], survey: true) == .character("f")
+                && SheetKey.decode(code: 48, text: "\t", modifiers: [], survey: true) == .toggleTools
+                && SheetKey.decode(code: 36, text: "\r", modifiers: .command, survey: true) == .confirmSurvey
+                && !SheetKey.fullScreen.repeats && !SheetKey.toggleTools.repeats && !SheetKey.confirmSurvey.repeats,
+            "full-screen survey keys work with hidden controls and suppress auto-repeat")
         let layout = ComparisonLayout(pane: CGSize(width: 300, height: 200), image: CGSize(width: 900, height: 600))
         let zoom = ZoomKey.actual.apply(to: ComparisonViewport(), layouts: [layout], actual: 3)
         let moved = ZoomKey.pan(-1, 0).apply(to: zoom, layouts: [layout])

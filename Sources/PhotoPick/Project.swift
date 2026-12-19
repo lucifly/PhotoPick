@@ -66,6 +66,14 @@ struct SelectionPass: Codable {
     var skipped = Set<String>()
     var completed = Set<String>()
     var outdated = false
+    // Missing marks identify a legacy pass that used the library's shared flags.
+    var marks: [String: PickStatus]?
+    var review: ReviewSession?
+    var sourceStage: String?
+
+    var keptIDs: Set<String> {
+        Set(ids.filter { marks?[$0] == .keep && !skipped.contains($0) })
+    }
 }
 
 struct Workflow: Codable {
@@ -76,6 +84,58 @@ struct Workflow: Codable {
     var failures: [String] = []
     var lastManifest: URL?
     static let stages = ["初筛", "复选", "精修", "交付"]
+
+    var active: SelectionPass? { stage.flatMap { passes[$0] } }
+
+    func predecessor(of stage: String) -> String? {
+        guard let index = Self.stages.firstIndex(of: stage), index > 0 else { return nil }
+        let previous = Self.stages[index - 1]
+        return passes[previous] == nil ? nil : previous
+    }
+
+    // Keep dormant decisions while a photo is excluded so undoing an upstream edit
+    // can restore downstream work. Only ids are in scope for display and export.
+    mutating func updateDescendants(of stage: String, changed: Set<String>? = nil) {
+        guard let index = Self.stages.firstIndex(of: stage) else { return }
+        for next in Self.stages.dropFirst(index + 1) {
+            guard let source = passes[next]?.sourceStage, let parent = passes[source] else {
+                passes[next]?.outdated = true
+                continue
+            }
+            var scopeChanged = false
+            if let changed {
+                for id in changed {
+                    let eligible = parent.ids.contains(id) && parent.marks?[id] == .keep && !parent.skipped.contains(id)
+                    guard eligible != (passes[next]?.ids.contains(id) == true) else { continue }
+                    scopeChanged = true
+                    if eligible { passes[next]?.ids.insert(id) }
+                    else { passes[next]?.ids.remove(id) }
+                }
+            } else {
+                let ids = parent.keptIDs
+                scopeChanged = passes[next]?.ids != ids
+                passes[next]?.ids = ids
+            }
+            if scopeChanged {
+                // A paused scan has a frozen membership. Rebuild it on next use.
+                passes[next]?.review?.ids = []
+                passes[next]?.review?.unfinished = false
+            }
+        }
+    }
+
+    mutating func migratePasses(marks: [String: PickStatus], review: ReviewSession) {
+        for key in Array(passes.keys) {
+            guard var pass = passes[key], pass.marks == nil else { continue }
+            // A global flag alone is not evidence that this round reviewed the file.
+            pass.marks = marks.filter { pass.ids.contains($0.key) && pass.completed.contains($0.key) }
+            var own = ReviewSession()
+            own.actions = review.actions?.filter { $0.pass?.stage == key && $0.pass?.generation == pass.generation }
+            pass.review = own
+            passes[key] = pass
+        }
+        if let stage, passes[stage] == nil { self.stage = nil }
+    }
 }
 
 struct Project: Codable {

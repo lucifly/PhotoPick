@@ -147,6 +147,7 @@ struct ShortcutView: View {
                 "项目与工具",
                 LibraryKey.projects.map { ($0.label, $0.title) } + [
                     ("⌘O / ⌘P", "项目中添加来源 / 准备离线预览"), ("⌘↩", "创建项目、应用相册条件或预检导入"),
+                    ("⌘↩", "分轮选片中进入下一轮，已有进度则继续"),
                     ("⌘1–3 / ⌘1–4", "导入时选择目录 / 继续已开始的选片轮次"), ("⌘T", "淘汰片复核中核对清单"),
                     ("⌘R / ⌘.", "重置相册条件 / 暂停离线准备或停止导入"),
                 ]),
@@ -264,16 +265,22 @@ struct RecoveryView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var selected = Set<String>()
     @State private var failed = false
+    @State private var scope = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("核对旧进度").font(.title2.bold())
-            Text("文件时间或内容可能变化。请核对当前照片，再勾选要恢复的本机记录。已重新标记或再次变化的照片将跳过。")
+            Picker("恢复范围", selection: $scope) {
+                Text("全部原位置").tag("")
+                Text("图库及共享评分、标签").tag("图库")
+                ForEach(Workflow.stages, id: \.self) { Text($0).tag($0) }
+            }.onChange(of: scope) { _, _ in selected = []; failed = false }
+            Text("请核对照片和原轮次。不会覆盖新进度或写入已重建的轮次。存在分轮时，旧版未分轮标记需手动核对。")
                 .foregroundStyle(Palette.secondary)
             ScrollView {
                 LazyVStack {
                     ForEach(workspace.recoveryPhotos) { photo in
-                        if let old = workspace.recoverable[photo.id] {
+                        if let old = workspace.recoverable[photo.id], !old.description(scope: scope).isEmpty {
                             HStack {
                                 Toggle(
                                     "",
@@ -286,11 +293,8 @@ struct RecoveryView: View {
                                 Thumbnail(photo: photo, height: 82).frame(width: 126)
                                 VStack(alignment: .leading) {
                                     Text(photo.relativePath).lineLimit(2).truncationMode(.middle)
-                                    Text(
-                                        [old.status.title, old.label.title, old.stars.map { "\($0) 星" }].compactMap { $0 }
-                                            .joined(separator: " · ")
-                                    )
-                                    .foregroundStyle(Palette.secondary)
+                                    Text(old.description(scope: scope))
+                                        .foregroundStyle(Palette.secondary)
                                 }
                                 Spacer()
                             }
@@ -303,8 +307,7 @@ struct RecoveryView: View {
                 Spacer()
                 Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("恢复所选 \(selected.count) 张") {
-                    workspace.recoverProgress(selected)
-                    failed = selected.contains { workspace.recoverable[$0] != nil }
+                    failed = !workspace.recoverProgress(selected, scope: scope)
                     selected = []
                     if !failed { dismiss() }
                 }.disabled(selected.isEmpty)

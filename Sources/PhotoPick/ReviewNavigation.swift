@@ -107,15 +107,24 @@ extension Workspace {
         guard reviewPresented, let result = reviewResult else { return }
         let previous = session.activeKind.flatMap { result[$0].isEmpty ? nil : $0 }
         let kind = reviewKind ?? previous ?? result.firstKind
-        let groups = result[kind]
-        let resume = groups.first {
-            session.activeKind == kind && session.cursor == $0.id && decision($0, kind: kind) != "已审"
-        }
-        let entry = resume ?? groups.first { decision($0, kind: kind) == nil } ?? groups.first
+        let entry = preferredGroup(for: kind)
         reviewCursor = ReviewCursor(kind: kind, group: entry)
         if let key = reviewCursor.signature, key == session.lastPairKey {
             reviewCursor.focusedID = session.lastCandidate
         }
+    }
+
+    func preferredGroup(for kind: ReviewKind) -> ReviewGroup? {
+        guard let groups = reviewResult?[kind] else { return nil }
+        let cursor = session.activeKind == kind ? session.cursor : session.similarityCursors?[kind.rawValue]
+        if let cursor, let previous = groups.first(where: { $0.id == cursor }),
+           decision(previous, kind: kind) != "已审" { return previous }
+        return groups.first { decision($0, kind: kind) == nil } ?? groups.first
+    }
+
+    func selectCategory(_ kind: ReviewKind) {
+        guard kind != currentKind else { return }
+        chooseReviewGroup(preferredGroup(for: kind), kind: kind)
     }
 
     func chooseReviewGroup(_ entry: ReviewGroup?, kind: ReviewKind? = nil) {
@@ -134,9 +143,8 @@ extension Workspace {
         guard let start = all.firstIndex(of: currentKind) else { return }
         for step in 1..<all.count {
             let kind = all[(start + step * offset + all.count) % all.count]
-            let groups = result[kind]
-            if let entry = groups.first(where: { decision($0, kind: kind) == nil }) ?? groups.first {
-                chooseReviewGroup(entry, kind: kind)
+            if !result[kind].isEmpty {
+                selectCategory(kind)
                 return
             }
         }

@@ -7,8 +7,11 @@ struct ComparisonLayout {
 
     init(pane: CGSize, image: CGSize) {
         self.pane = CGSize(width: max(1, pane.width), height: max(1, pane.height))
-        let scale = min(self.pane.width / max(1, image.width), self.pane.height / max(1, image.height))
-        fitted = CGSize(width: max(1, image.width) * scale, height: max(1, image.height) * scale)
+        // A placeholder may carry an aspect ratio such as 2/3 by 1, not pixel dimensions.
+        let width = image.width.isFinite && image.width > 0 ? image.width : 1
+        let height = image.height.isFinite && image.height > 0 ? image.height : 1
+        let scale = min(self.pane.width / width, self.pane.height / height)
+        fitted = CGSize(width: width * scale, height: height * scale)
     }
 
     func imageRect(for view: ComparisonViewport) -> CGRect {

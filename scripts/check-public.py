@@ -55,6 +55,14 @@ for entry in git("ls-files", "-s", "-z").split(b"\0"):
                               (path.parent == PurePosixPath("docs/images") and path.suffix in {".gif", ".png"})):
         fail(name, "unexpected binary file")
 
+# build-app.sh and test.sh compile every Swift file in these directories.
+# A local build can pass even if a new source is absent from the index.
+for directory in ("Sources/PhotoPick", "Tests"):
+    for path in (root / directory).glob("*.swift"):
+        name = path.relative_to(root).as_posix()
+        if name not in files:
+            fail(name, "Swift file used by the build is missing from the Git index")
+
 for name, data in files.items():
     if not name.endswith(".md"):
         continue

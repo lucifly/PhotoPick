@@ -36,7 +36,7 @@ struct ExportPlan {
             scope.title, model.workflow.stage, model.filter.title, model.ratingFilter.title, model.labelFilter?.title,
             model.subfolder, rules.delivery == "全部" ? nil : rules.delivery, rules.disk == "全部" ? nil : rules.disk
         ]
-        filters = scope == .kept ? "全部保留 · 包括当前筛选以外的保留照片" :
+        filters = scope == .kept ? (model.workflow.stage.map { $0 + " · 本轮全部保留（包括筛选外）" } ?? "全部保留 · 包括当前筛选以外的保留照片") :
             (conditions.compactMap { $0 } + metadata).joined(separator: " · ")
     }
 

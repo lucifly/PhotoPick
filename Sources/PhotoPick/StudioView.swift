@@ -250,53 +250,96 @@ struct StudioView: View {
     }
     @ViewBuilder var passes: some View {
         let flow = workspace.workflow
-        Text(
-            "当前筛选 \(workspace.visiblePhotos.count) 张 · 待复核 \(workspace.session.decisions.values.filter { $0 == "待复核" }.count) 组 · 待同步 \(workspace.pendingRatingCount) · 已交付 \(workspace.deliveredCount) · 最近失败 \(flow.failures.count)"
-        )
-        ForEach(Workflow.stages, id: \.self) { stage in
-            HStack {
-                Text(stage).font(.headline)
-                if let pass = flow.passes[stage] {
-                    Text("完成 \(pass.completed.count)/\(pass.ids.count) · 跳过 \(pass.skipped.count)")
-                    if pass.outdated { Text("上轮有变更，请复核范围").foregroundStyle(Palette.rating) }
-                    Spacer()
-                    Button("继续") {
-                        workspace.resumePass(stage)
-                        workspace.studioPanel = nil
-                    }.keyboardShortcut(KeyEquivalent(Character(String((Workflow.stages.firstIndex(of: stage) ?? 0) + 1))))
-                    Button("看跳过项") {
-                        workspace.resumePass(stage)
-                        workspace.showSkipped()
-                        workspace.studioPanel = nil
-                    }.disabled(pass.skipped.isEmpty)
-                } else {
-                    Spacer()
-                }
-                Button(flow.passes[stage] == nil ? "从当前筛选开始" : "重设范围…") {
-                    if flow.passes[stage] == nil {
-                        workspace.beginPass(stage)
-                        workspace.studioPanel = nil
-                    } else {
-                        replacePass = stage
-                    }
-                }.disabled(workspace.visiblePhotos.isEmpty)
-            }.padding(.vertical, 5)
+        HStack {
+            Text("每轮独立标记和审阅，星级与颜色共享。")
+            Spacer()
+            Text("当前筛选 \(workspace.visiblePhotos.count) 张").monospacedDigit()
+        }.foregroundStyle(Palette.secondary)
+        VStack(spacing: 8) {
+            ForEach(Workflow.stages, id: \.self) { stage in
+                passRow(stage, flow: flow)
+            }
         }
-        Text("D 完成，S 跳过。每轮独立保存范围与进度。返回上一轮修改标记后，请复核后续范围。清除筛选可退出本轮。").foregroundStyle(.secondary)
-        ScrollView { Text(flow.failures.joined(separator: "\n")).textSelection(.enabled) }
-            .alert(
-                "用当前筛选重设本轮进度？评分和标记保留。",
-                isPresented: Binding(get: { replacePass != nil }, set: { if !$0 { replacePass = nil } })
-            ) {
-                Button("取消", role: .cancel) {}
-                Button("重设") {
-                    if let stage = replacePass {
-                        workspace.beginPass(stage)
-                        workspace.studioPanel = nil
-                    }
+        .alert("重设\(replacePass ?? "")？", isPresented: Binding(
+            get: { replacePass != nil }, set: { if !$0 { replacePass = nil } }
+        )) {
+            if let stage = replacePass {
+                if let source = flow.predecessor(of: stage) {
+                    Button("从\(source)保留开始", role: .destructive) { start(stage, filtered: false) }
+                        .disabled(workspace.inheritedIDs(for: stage).isEmpty)
+                }
+                Button("从当前筛选开始", role: .destructive) { start(stage, filtered: true) }
+                    .disabled(workspace.visiblePhotos.isEmpty)
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("本轮的标记、进度和审阅记录将清空。关联的后续轮次会更新范围。评分、颜色和上轮结果保留。")
+        }
+        Text("从上轮保留开始，入选范围会随上轮调整。也可从当前筛选开始，固定本轮范围。")
+            .foregroundStyle(Palette.secondary)
+        HStack {
+            Text("D 完成   S 跳过   J 回看跳过项   ⌘↩ 下一轮")
+                .foregroundStyle(Palette.secondary)
+            Spacer()
+            if flow.stage != nil {
+                Button("退出分轮选片") {
+                    workspace.clearFilters()
+                    workspace.studioPanel = nil
                 }
             }
+        }
     }
+
+    private func start(_ stage: String, filtered: Bool) {
+        if workspace.beginPass(stage, fromCurrentFilter: filtered) { workspace.studioPanel = nil }
+    }
+
+    private func passRow(_ stage: String, flow: Workflow) -> some View {
+        let number = (Workflow.stages.firstIndex(of: stage) ?? 0) + 1
+        let active = flow.stage == stage
+        return HStack(spacing: 12) {
+            Text("0\(number)").font(.callout.monospacedDigit()).foregroundStyle(active ? Palette.rating : Palette.secondary)
+            Text(stage).font(.headline)
+            if let pass = flow.passes[stage] {
+                let available = workspace.availableIDs(in: pass)
+                let done = pass.completed.intersection(available).count
+                let skipped = pass.skipped.intersection(available).count
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("完成 \(done)/\(available.count)  ·  保留 \(pass.keptIDs.intersection(available).count)  ·  跳过 \(skipped)")
+                        .monospacedDigit()
+                    if available.count < pass.ids.count { Text("当前不可用 \(pass.ids.count - available.count) 张").font(.caption) }
+                    ProgressView(value: Double(done), total: Double(max(1, available.count)))
+                        .tint(Palette.rating).controlSize(.small)
+                    Text(pass.outdated ? "固定范围 · 上轮已修改，请复核" : (pass.sourceStage.map { "跟随\($0)保留" } ?? "固定范围"))
+                        .font(.caption).foregroundStyle(pass.outdated ? Palette.rating : Palette.secondary)
+                }.frame(width: 230, alignment: .leading)
+                Spacer()
+                Button("重设范围…") { replacePass = stage }
+                Button("看跳过项") {
+                    workspace.resumePass(stage)
+                    workspace.showSkipped()
+                    workspace.studioPanel = nil
+                }.disabled(skipped == 0)
+                Button(active ? "返回本轮" : "继续") {
+                    workspace.resumePass(stage)
+                    workspace.studioPanel = nil
+                }.keyboardShortcut(KeyEquivalent(Character(String(number))))
+            } else {
+                Spacer()
+                Button("从当前筛选开始") { start(stage, filtered: true) }
+                    .disabled(workspace.visiblePhotos.isEmpty)
+                if let source = flow.predecessor(of: stage) {
+                    let count = workspace.inheritedIDs(for: stage).count
+                    Button("从\(source)保留开始 · \(count) 张") { start(stage, filtered: false) }
+                        .buttonStyle(.borderedProminent).disabled(count == 0)
+                }
+            }
+        }
+        .lineLimit(1).padding(.horizontal, 14).frame(height: 72)
+        .background(active ? Palette.surface : Palette.panel, in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? Palette.rating.opacity(0.6) : .clear))
+    }
+
 }
 
 private struct ImportView: View {
@@ -443,10 +486,28 @@ private struct RecycleView: View {
     @Binding var error: String
     @Binding var reload: Bool
     @State private var plan: RecyclePlan?
+    @State private var acknowledged = false
     @State private var confirm = false
     @State private var log: URL?
     var body: some View {
         let photos = workspace.rejectsForReview
+        let warnings = (plan?.sources ?? photos).compactMap { photo -> String? in
+            let reasons = workspace.recycleWarnings(for: photo)
+            return reasons.isEmpty ? nil : photo.relativePath + " · " + reasons.joined(separator: "、")
+        }
+        if !warnings.isEmpty {
+            Label("\(warnings.count) 张照片在其他位置保留、评为五星或有交付记录", systemImage: "exclamationmark.triangle.fill")
+                .foregroundStyle(Palette.rating)
+            ScrollView {
+                LazyVStack(alignment: .leading) {
+                    ForEach(warnings, id: \.self) { Text($0).textSelection(.enabled) }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }.frame(maxHeight: 100)
+            if plan != nil && log == nil {
+                Toggle("我已核对以上照片，仍要移入废纸篓", isOn: $acknowledged)
+                    .toggleStyle(.checkbox).disabled(running)
+            }
+        }
         Text("\(workspace.bulkCount > 0 ? "网格所选" : "当前筛选")内已标为淘汰的 \(photos.count) 张 · 仅支持可恢复的本机卷")
         if let plan {
             Text("将移至废纸篓的文件 \(plan.entries.count) 个，请逐项核对。").foregroundStyle(Palette.rating)
@@ -457,7 +518,8 @@ private struct RecycleView: View {
             if let log {
                 Button("查看原位置清单") { NSWorkspace.shared.activateFileViewerSelecting([log]) }
             } else {
-                Button("移至废纸篓…", role: .destructive) { confirm = true }.disabled(running)
+                Button("移至废纸篓…", role: .destructive) { confirm = true }
+                    .disabled(running || !workspace.canRecycle(plan.sources, acknowledged: acknowledged))
             }
         } else {
             List(photos) { Text($0.url.path) }
@@ -476,7 +538,10 @@ private struct RecycleView: View {
         Divider().alert("确认将清单中的 \(plan?.entries.count ?? 0) 个文件移至废纸篓？", isPresented: $confirm) {
             Button("取消", role: .cancel) {}
             Button("确认移入", role: .destructive) {
-                guard let plan, workspace.unlocked else { return }
+                guard let plan, workspace.canRecycle(plan.sources, acknowledged: acknowledged) else {
+                    error = "淘汰范围或评分已变化，请重新核对。"
+                    return
+                }
                 running = true
                 let path = workspace.storage.appendingPathComponent("Transfers/Trash-\(UUID()).json")
                 workspace.flushJournal()
@@ -492,6 +557,9 @@ private struct RecycleView: View {
                     } catch { self.error = error.localizedDescription }
                 }
             }
+        } message: {
+            Text(warnings.isEmpty ? "可在 Finder 的废纸篓中放回。" : "含 \(warnings.count) 张需特别核对的照片。移入后，其他轮次也无法访问原片。")
         }
+        .onChange(of: warnings) { _, _ in acknowledged = false }
     }
 }

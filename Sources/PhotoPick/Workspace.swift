@@ -3,10 +3,44 @@ import Observation
 import SwiftUI
 
 struct ProgressRecovery: Codable {
-    let stamp: FileStamp
-    let status: PickStatus
-    let label: ColorLabel
-    let stars: Int?
+    var stamp: FileStamp
+    var status: PickStatus
+    var label: ColorLabel
+    var stars: Int?
+    // A missing dictionary identifies an older record whose mark had no known owner.
+    var rounds: [String: Round]?
+
+    struct Round: Codable {
+        let generation: UUID?
+        let mark: PickStatus?
+        let completed: Bool
+        let skipped: Bool
+
+        var title: String { mark?.title ?? (skipped ? "跳过" : "已审阅") }
+    }
+
+    static func canRecheck(_ previous: FileStamp, _ latest: FileStamp) -> Bool {
+        // APFS may move birth time back when a file is backdated.
+        previous.device == latest.device && previous.inode == latest.inode && previous.bytes == latest.bytes &&
+            ((previous.birth == latest.birth && previous.birthNS == latest.birthNS) ||
+             (latest.birth <= previous.birth && latest.birth == latest.modified))
+    }
+
+    var hasLibraryData: Bool { status != .pending || label != .none || stars != nil }
+    var isEmpty: Bool { !hasLibraryData && rounds?.isEmpty != false }
+
+    func description(scope: String) -> String {
+        var parts = [String]()
+        if scope.isEmpty || scope == "图库" {
+            if status != .pending { parts.append((rounds == nil ? "旧版未分轮 " : "图库 ") + status.title) }
+            if label != .none { parts.append(label.title) }
+            if let stars { parts.append("\(stars) 星") }
+        }
+        for stage in Workflow.stages where scope.isEmpty || scope == stage {
+            if let old = rounds?[stage] { parts.append(stage + " " + old.title) }
+        }
+        return parts.joined(separator: " · ")
+    }
 }
 
 enum ReviewScope: String, Codable, CaseIterable {
@@ -87,7 +121,23 @@ final class Workspace {
     private enum Change {
         case labels(focusedID: Photo.ID, previous: [Photo.ID: ColorLabel])
         case marks(focusedID: Photo.ID, previous: [Photo.ID: PickStatus], lead: ReviewLead? = nil, pass: PassProgress? = nil, event: ReviewAction? = nil)
-        case rating(focusedID: Photo.ID, previous: [Photo.ID: RatingEdit?])
+        case rating(focusedID: Photo.ID, previous: [Photo.ID: RatingEdit?], pass: PassProgress?)
+
+        func excluding(ratings: Set<String>, colors: Set<String>) -> Change? {
+            switch self {
+            case .marks: return self
+            case .rating(let focus, let edits, let pass):
+                guard !ratings.isDisjoint(with: edits.keys) else { return self }
+                let remaining = edits.filter { !ratings.contains($0.key) }
+                guard let id = remaining.keys.contains(focus) ? focus : remaining.keys.min() else { return nil }
+                return .rating(focusedID: id, previous: remaining, pass: id == focus ? pass : nil)
+            case .labels(let focus, let edits):
+                guard !colors.isDisjoint(with: edits.keys) else { return self }
+                let remaining = edits.filter { !colors.contains($0.key) }
+                guard let id = remaining.keys.contains(focus) ? focus : remaining.keys.min() else { return nil }
+                return .labels(focusedID: id, previous: remaining)
+            }
+        }
     }
 
     private let journalURL: URL
@@ -125,27 +175,57 @@ final class Workspace {
     var recoveryPresented = false
     private(set) var recoverable: [String: ProgressRecovery] = [:]
     var recoveryPhotos: [Photo] { photos.filter { recoverable[$0.id] != nil } }
-    func recoverProgress(_ ids: Set<String>) {
-        guard !loading, !writingRatings, !reviewPresented, !ratingSyncPresented else { return }
+    // Empty scope restores all original owners. A stage can also be restored independently.
+    @discardableResult
+    func recoverProgress(_ ids: Set<String>, scope: String = "") -> Bool {
+        guard !loading, !incomplete, !offline, !writingRatings, !reviewPresented, !ratingSyncPresented else { return false }
+        var success = true
         for id in ids {
-            guard let entry = recoverable[id], let i = indices[id], photos[i].stamp == entry.stamp,
-                FileStamp(photos[i].url) == entry.stamp, marks[id] == nil, labels[id] == nil, manualRatings[id] == nil
-            else { continue }
-            if entry.status != .pending { marks[id] = entry.status }
-            if entry.label != .none { labels[id] = entry.label }
-            if let stars = entry.stars.flatMap(PhotoRating.init(rawValue:)) {
-                manualRatings[id] = RatingEdit(rating: stars, baseline: nil)
+            guard var entry = recoverable[id], let i = indices[id], photos[i].stamp == entry.stamp,
+                  FileStamp(photos[i].url) == entry.stamp else { success = false; continue }
+            if (scope.isEmpty || scope == "图库") && entry.hasLibraryData {
+                if entry.status != .pending {
+                    // Do not guess which round owned a pre-2.5.1 mark.
+                    if libraryMarks[id] == nil && (entry.rounds != nil || workflow.passes.isEmpty) {
+                        libraryMarks[id] = entry.status
+                        entry.status = .pending
+                    } else { success = false }
+                }
+                if entry.label != .none {
+                    if labels[id] == nil { labels[id] = entry.label; entry.label = .none }
+                    else { success = false }
+                }
+                if let stars = entry.stars.flatMap(PhotoRating.init(rawValue:)) {
+                    if manualRatings[id] == nil {
+                        manualRatings[id] = RatingEdit(rating: stars, baseline: nil)
+                        entry.stars = nil
+                    } else { success = false }
+                }
+            }
+            for stage in Workflow.stages where scope.isEmpty || scope == stage {
+                guard let old = entry.rounds?[stage] else { continue }
+                guard let pass = workflow.passes[stage], pass.generation == old.generation,
+                      pass.marks?[id] == nil, !pass.completed.contains(id), !pass.skipped.contains(id)
+                else { success = false; continue }
+                workflow.passes[stage]?.marks?[id] = old.mark
+                if old.completed { workflow.passes[stage]?.completed.insert(id) }
+                if old.skipped { workflow.passes[stage]?.skipped.insert(id) }
+                workflow.updateDescendants(of: stage, changed: [id])
+                entry.rounds?[stage] = nil
             }
             identities[id] = entry.stamp
-            recoverable[id] = nil
+            recoverable[id] = entry.isEmpty ? nil : entry
         }
+        marks = workflow.active?.marks ?? libraryMarks
         updateCounts()
         refreshFilterSelection()
         save()
         flushJournal()
+        return success
     }
+    var similarityPresented = false
     var utilityPresented: Bool {
-        backupPresented || shortcutsPresented || recoveryPresented || surveying || quickLook || studioPanel != nil
+        similarityPresented || backupPresented || shortcutsPresented || recoveryPresented || surveying || quickLook || studioPanel != nil
             || preparing
     }
     private var journal = PhotoJournal()
@@ -166,7 +246,10 @@ final class Workspace {
         guard let record = journal.folders[key] else { return "尚未开始" }
         let step = record.workflow?.stage ?? "选片"
         let date = projects[key]?.shootDate.map { $0 + " · " } ?? ""
-        return date + "\(step) · 已标记 \(record.marks.count) · 交付 \(record.workflow?.delivered.count ?? 0)"
+        let marked = record.workflow?.active.map { pass in
+            pass.ids.filter { pass.marks?[$0] != nil }.count
+        } ?? record.marks.count
+        return date + "\(step) · 已标记 \(marked) · 交付 \(record.workflow?.delivered.count ?? 0)"
     }
     var projects: [String: Project] { journal.projects ?? [:] }
     var currentProject: Project? { folder.flatMap { projects[$0.path] } }
@@ -186,6 +269,7 @@ final class Workspace {
         return file == .unrated ? "显式零分" : file.title
     }
     private var canWriteJournal = true
+    private var savedStacks: [String: (undo: [Change], redo: [Change])] = [:]
     private var history: [Change] = []
     private var future: [Change] = []
     var reviewCursor = ReviewCursor()
@@ -219,20 +303,37 @@ final class Workspace {
 
     private func restoreMarks(_ values: [String: PickStatus], _ pass: PassProgress?) {
         setStatuses(values, trackPass: false)
-        guard let pass, matchingPass(pass) != nil else { return }
-        workflow.passes[pass.stage]?.completed.subtract(values.keys)
-        workflow.passes[pass.stage]?.completed.formUnion(pass.completed)
-        workflow.passes[pass.stage]?.skipped.subtract(values.keys)
-        workflow.passes[pass.stage]?.skipped.formUnion(pass.skipped)
-        invalidateLaterPasses(pass.stage)
+        restoreProgress(pass, for: Set(values.keys))
     }
 
-    private func invalidateLaterPasses(_ stage: String) {
-        guard let i = Workflow.stages.firstIndex(of: stage) else { return }
-        for later in Workflow.stages.dropFirst(i + 1) { workflow.passes[later]?.outdated = true }
+    private func restoreProgress(_ pass: PassProgress?, for ids: Set<String>) {
+        guard let pass, matchingPass(pass) == workflow.stage, workflow.stage != nil else { return }
+        workflow.passes[pass.stage]?.completed.subtract(ids)
+        workflow.passes[pass.stage]?.completed.formUnion(pass.completed)
+        workflow.passes[pass.stage]?.skipped.subtract(ids)
+        workflow.passes[pass.stage]?.skipped.formUnion(pass.skipped)
+        workflow.updateDescendants(of: pass.stage, changed: ids)
+        if filter == .pending { updateVisible() }
+    }
+
+    // A shared rating or color edited elsewhere must not be overwritten by an
+    // older undo/redo entry. Mark history remains scoped to its original pass.
+    private func invalidateSharedEdits(ratings: Set<String> = [], colors: Set<String> = []) {
+        for key in Array(savedStacks.keys) {
+            guard let stack = savedStacks[key] else { continue }
+            savedStacks[key] = (
+                stack.undo.compactMap { $0.excluding(ratings: ratings, colors: colors) },
+                stack.redo.compactMap { $0.excluding(ratings: ratings, colors: colors) }
+            )
+        }
     }
 
     private func remember(_ action: Change, restoring entry: ReviewAction? = nil) {
+        switch action {
+        case .rating(_, let old, _): invalidateSharedEdits(ratings: Set(old.keys))
+        case .labels(_, let old): invalidateSharedEdits(colors: Set(old.keys))
+        case .marks: break
+        }
         var change = action
         if case .marks(let id, let values, let lead, _, _) = action {
             let stage = entry == nil ? workflow.stage : matchingPass(entry?.pass)
@@ -260,9 +361,10 @@ final class Workspace {
         case .labels(let id, let values):
             return .labels(
                 focusedID: id, previous: Dictionary(uniqueKeysWithValues: values.keys.map { ($0, labels[$0] ?? .none) }))
-        case .rating(let id, let values):
+        case .rating(let id, let values, let pass):
             return .rating(
-                focusedID: id, previous: Dictionary(uniqueKeysWithValues: values.keys.map { ($0, manualRatings[$0]) }))
+                focusedID: id, previous: Dictionary(uniqueKeysWithValues: values.keys.map { ($0, manualRatings[$0]) }),
+                pass: snapshot([id], stage: matchingPass(pass)))
         }
     }
     private var didRestore = false
@@ -300,8 +402,12 @@ final class Workspace {
     var survey: [Photo] = []
     var surveying = false
     var surveyFromReview = false
+    var canPresentSurvey: Bool {
+        canReview && (gridSelection.isEmpty ? visiblePhotos.count > 1 : mode == .grid && gridSelection.count > 1)
+    }
     func presentSurvey(_ photos: [Photo]? = nil) {
-        let selected = photos ?? (gridSelection.count > 1 ? selectedPhotos : visiblePhotos)
+        guard photos != nil || canPresentSurvey else { return }
+        let selected = photos ?? (gridSelection.isEmpty ? visiblePhotos : selectedPhotos)
         guard selected.count > 1, !loading, !incomplete, !offline else { return }
         if reviewPresented {
             reviewCursor.pairChoice = nil
@@ -311,9 +417,27 @@ final class Workspace {
         surveyFromReview = reviewPresented
         surveying = true
     }
-    func saveReview(_ group: ReviewGroup?, kind: ReviewKind, as state: String? = nil) {
+    func switchSurveyGroup(kind: ReviewKind, index: Int) -> Bool {
+        guard surveying, surveyFromReview, reviewPresented, currentKind.isSimilarity, kind.isSimilarity,
+              let groups = reviewResult?[kind], groups.indices.contains(index) else { return false }
+        let group = groups[index]
+        guard group.photos.count > 1, group.photos.allSatisfy({ reviewIDs.contains($0.id) }) else { return false }
+        chooseReviewGroup(group, kind: kind)
+        survey = group.photos
+        return true
+    }
+
+    private func rememberReviewPosition(_ group: ReviewGroup?, kind: ReviewKind) {
+        if kind.isSimilarity, let group {
+            if session.similarityCursors == nil { session.similarityCursors = [:] }
+            session.similarityCursors?[kind.rawValue] = group.id
+        }
         session.cursor = group?.id
         session.activeKind = kind
+    }
+
+    func saveReview(_ group: ReviewGroup?, kind: ReviewKind, as state: String? = nil) {
+        rememberReviewPosition(group, kind: kind)
         if let group, let state { session.decisions[group.signature(kind)] = state }
         save()
     }
@@ -328,7 +452,14 @@ final class Workspace {
         if group.photos.allSatisfy({ status($0) != .pending }) { return "已审" }
         return value
     }
+    private var libraryMarks: [String: PickStatus] = [:]
+    private var libraryReview = ReviewSession()
     private var marks: [String: PickStatus] = [:]
+    private func inRound(_ id: String) -> Bool { workflow.active?.ids.contains(id) ?? true }
+    private var roundPhotos: [Photo] {
+        guard let pass = workflow.active else { return photos }
+        return photos.filter { pass.ids.contains($0.id) }
+    }
     private var manualRatings: [Photo.ID: RatingEdit] = [:]
     private var importedRatings: [Photo.ID: PhotoRating] = [:]
     private(set) var folderCounts: [String: Int] = [:]
@@ -365,28 +496,42 @@ final class Workspace {
         refreshFilterSelection()
     }
     func clearFilters() {
+        if workflow.stage != nil { switchPass(to: nil) }
+        showAllPhotos()
+    }
+
+    // Clearing a view filter must not replace the active pass with library marks.
+    func showAllPhotos() {
+        resetFilters()
+        refreshFilterSelection()
+    }
+
+    private func resetFilters() {
         rules = CatalogFilter()
-        workflow.stage = nil
         filter = .all
         ratingFilter = .all
         subfolder = nil
         labelFilter = nil
         query = ""
-        refreshFilterSelection()
     }
 
     // Both orders use the immutable catalog positions. Removing one row requires no index rebuild.
     private func position(_ id: String) -> Int? {
         guard let target = indices[id] else { return nil }
+        let index = insertionIndex(for: target)
+        return index < visiblePhotos.count && visiblePhotos[index].id == id ? index : nil
+    }
+
+    private func insertionIndex(for target: Int) -> Int {
         var low = 0
         var high = visiblePhotos.count
         while low < high {
             let mid = (low + high) / 2
-            guard let value = indices[visiblePhotos[mid].id] else { return nil }
+            guard let value = indices[visiblePhotos[mid].id] else { return visiblePhotos.count }
             if value == target { return mid }
             if reversed ? value > target : value < target { low = mid + 1 } else { high = mid }
         }
-        return nil
+        return low
     }
     private var gridAnchor: Photo.ID?
 
@@ -463,7 +608,7 @@ final class Workspace {
         var ids = Set(chosen.map(\.id))
         return chosen
             + chosen.compactMap { item in
-                guard let other = pairs[item.id], ids.insert(other).inserted, let index = indices[other] else { return nil }
+                guard let other = pairs[item.id], inRound(other), ids.insert(other).inserted, let index = indices[other] else { return nil }
                 return photos[index]
             }
     }
@@ -520,8 +665,24 @@ final class Workspace {
         }
     }
 
-    func count(_ filter: PhotoFilter) -> Int { counts[filter, default: 0] }
-    func status(_ photo: Photo) -> PickStatus { marks[photo.id, default: .pending] }
+    func availableIDs(in pass: SelectionPass) -> Set<String> { pass.ids.filter { indices[$0] != nil } }
+
+    func count(_ filter: PhotoFilter) -> Int {
+        if filter == .pending, let pass = workflow.active {
+            return counts[.all, default: 0] - pass.completed.lazy.filter { pass.ids.contains($0) && self.indices[$0] != nil }.count
+        }
+        return counts[filter, default: 0]
+    }
+
+    func isReviewed(_ photo: Photo) -> Bool {
+        workflow.active?.completed.contains(photo.id) == true && inRound(photo.id)
+    }
+
+    func filterTitle(_ filter: PhotoFilter) -> String {
+        if workflow.stage != nil && filter == .pending { return "待审阅" }
+        return filter.title
+    }
+    func status(_ photo: Photo) -> PickStatus { inRound(photo.id) ? marks[photo.id, default: .pending] : .pending }
     func rating(_ photo: Photo) -> PhotoRating { manualRatings[photo.id]?.rating ?? importedRatings[photo.id] ?? .unrated }
 
     func restore() async {
@@ -642,11 +803,17 @@ final class Workspace {
             }
             offlineReport = ""
             if isOffline { offlineReport = "离线预览 · 重新连接后请核对评分" }
-            session = journal.folders[location.path]?.review ?? ReviewSession()
-            reviewIDs = session.ids.intersection(indices.keys)
-            reviewScope = session.scope
-            reviewKind = nil
-            analysisPhase = session.unfinished && !reviewIDs.isEmpty ? .paused : .idle
+            if !sameFolder {
+                let record = journal.folders[location.path]
+                libraryMarks = record?.marks ?? [:]
+                libraryReview = record?.review ?? ReviewSession()
+                if workflow.passes.values.contains(where: { $0.marks == nil }) {
+                    archivePreviousRecord(location)
+                    workflow.migratePasses(marks: libraryMarks, review: libraryReview)
+                    libraryReview.actions?.removeAll { $0.pass != nil }
+                }
+                loadPassState()
+            }
             unreadableCount = result.unreadableCount
             if !sameFolder {
                 mode = .grid
@@ -656,7 +823,6 @@ final class Workspace {
                     notice = Notice(title: "已备份旧版进度", message: "旧版没有记录文件身份，已按路径载入进度。首次回写前，请核对这些照片，旧评分与磁盘不一致时默认跳过。")
                 }
                 recoverable = record?.recovery ?? [:]
-                marks = record?.marks ?? [:]
                 labels = record?.labels ?? [:]
                 labelFilter = nil
                 subfolder = nil
@@ -675,6 +841,7 @@ final class Workspace {
                 clearGridSelection()
                 filter = .all
                 ratingFilter = .all
+                savedStacks.removeAll()
                 history.removeAll()
                 future.removeAll()
             }
@@ -684,32 +851,52 @@ final class Workspace {
                     return photos[index].stamp != previous
                 })
             {
+                savedStacks.removeAll()
                 history.removeAll()
                 future.removeAll()
             }
-            recoverable = recoverable.filter { id, entry in
-                guard let index = indices[id] else { return false }
-                return photos[index].stamp == entry.stamp
+            var replaced = Set<String>()
+            for (id, entry) in recoverable {
+                guard let index = indices[id], photos[index].stamp != entry.stamp else { continue }
+                if replaced.isEmpty { archivePreviousRecord(location) }
+                replaced.insert(id)
+                if let latest = photos[index].stamp, ProgressRecovery.canRecheck(entry.stamp, latest) {
+                    recoverable[id]?.stamp = latest
+                } else {
+                    recoverable[id] = nil
+                }
             }
             // Progress belongs to a specific file, including completion without a mark.
             let progressed = workflow.passes.values.reduce(into: Set<String>()) {
                 $0.formUnion($1.completed)
                 $0.formUnion($1.skipped)
+                if let marks = $1.marks { $0.formUnion(marks.keys) }
             }
-            var replaced = 0
             for photo in photos {
                 if let previous = identities[photo.id], previous != photo.stamp {
-                    if marks[photo.id] != nil || manualRatings[photo.id] != nil || labels[photo.id] != nil {
-                        replaced += 1
-                        if let latest = photo.stamp, previous.device == latest.device, previous.inode == latest.inode,
-                            previous.bytes == latest.bytes
-                        {
+                    if progressed.contains(photo.id) || libraryMarks[photo.id] != nil || manualRatings[photo.id] != nil || labels[photo.id] != nil {
+                        if replaced.isEmpty { archivePreviousRecord(location) }
+                        replaced.insert(photo.id)
+                        if let latest = photo.stamp, ProgressRecovery.canRecheck(previous, latest) {
+                            let pending = recoverable[photo.id]
+                            let rounds = workflow.passes.compactMapValues { pass -> ProgressRecovery.Round? in
+                                let mark = pass.marks?[photo.id]
+                                let completed = pass.completed.contains(photo.id)
+                                let skipped = pass.skipped.contains(photo.id)
+                                guard mark != nil || completed || skipped else { return nil }
+                                return .init(generation: pass.generation, mark: mark, completed: completed, skipped: skipped)
+                            }
                             recoverable[photo.id] = ProgressRecovery(
-                                stamp: latest, status: status(photo), label: label(photo),
-                                stars: manualRatings[photo.id]?.rating.rawValue)
+                                stamp: latest, status: libraryMarks[photo.id] ?? (pending?.rounds == nil ? nil : pending?.status) ?? .pending,
+                                label: labels[photo.id] ?? pending?.label ?? .none,
+                                stars: manualRatings[photo.id]?.rating.rawValue ?? pending?.stars,
+                                rounds: rounds.merging(pending?.rounds ?? [:]) { new, _ in new })
                         }
                     }
-                    for stage in Array(workflow.passes.keys) where progressed.contains(photo.id) {
+                    libraryMarks[photo.id] = nil
+                    for stage in Array(workflow.passes.keys) {
+                        workflow.passes[stage]?.marks?[photo.id] = nil
+                        if workflow.passes[stage]?.sourceStage != nil { workflow.passes[stage]?.ids.remove(photo.id) }
                         workflow.passes[stage]?.completed.remove(photo.id)
                         workflow.passes[stage]?.skipped.remove(photo.id)
                         if workflow.passes[stage]?.reference == photo.id { workflow.passes[stage]?.reference = nil }
@@ -720,20 +907,20 @@ final class Workspace {
                     labels[photo.id] = nil
                     gridSelection.remove(photo.id)
                 }
-                if progressed.contains(photo.id) || session.originalKeys?[photo.id] != nil ||
+                if progressed.contains(photo.id) || recoverable[photo.id] != nil || libraryMarks[photo.id] != nil || session.originalKeys?[photo.id] != nil ||
                     marks[photo.id] != nil || manualRatings[photo.id] != nil || labels[photo.id] != nil {
                     identities[photo.id] = photo.stamp
                 } else {
                     identities[photo.id] = nil
                 }
             }
-            if replaced > 0 {
+            if !replaced.isEmpty {
                 notice = Notice(
                     title: "检测到照片文件变化",
-                    message: "\(replaced) 张照片已变化，已隔离旧的标记、标签和本机评分，避免套用到新照片。"
+                    message: "\(replaced.count) 张照片已变化，已隔离图库及各轮的旧进度、标签和本机评分，避免套用到新照片。"
                         + (recoverable.isEmpty ? "" : "可在「选片工具 → 核对旧进度」逐张恢复。"))
-                archivePreviousRecord(location)
             }
+            restoreAnalysisScope()
             if let keys = session.originalKeys {
                 for (id, key) in keys {
                     if let index = indices[id], identities[id] == photos[index].stamp { photos[index].reviewIdentity = key }
@@ -948,7 +1135,7 @@ final class Workspace {
     }
 
     func rate(_ value: PhotoRating, for photo: Photo) {
-        let other = linkPairs && !reviewPresented ? pairs[photo.id].flatMap { indices[$0] }.map { photos[$0] } : nil
+        let other = linkPairs && !reviewPresented ? pairs[photo.id].flatMap { inRound($0) ? indices[$0] : nil }.map { photos[$0] } : nil
         rate(value, photos: [photo] + [other].compactMap { $0 }, focusedID: photo.id)
     }
 
@@ -969,11 +1156,19 @@ final class Workspace {
 
     private func rate(_ value: PhotoRating, photos: [Photo], focusedID: Photo.ID, viewer:Bool = false) {
         guard !loading, !ratingSyncPresented && (!utilityPresented || viewer) else { return }
+        let autoFinish = workflow.stage == "复选" && value.rawValue > 0 && !reviewPresented && !surveying
+            && (quickLook || bulkCount <= 1) && selectedID == focusedID && isVisible(focusedID)
+            && photos.contains { $0.id == focusedID && photoURLs[$0.id] == $0.url }
         let changes = photos.filter { photoURLs[$0.id] == $0.url && rating($0) != value }
-        guard !changes.isEmpty else { return }
+        guard !changes.isEmpty else {
+            // Confirming an existing Lightroom rating still counts as a review.
+            if autoFinish { advancePass(skip: false) }
+            return
+        }
         let previousIndex = selectionIndex ?? 0
         let previous = Dictionary(uniqueKeysWithValues: changes.map { ($0.id, manualRatings[$0.id]) })
-        remember(.rating(focusedID: focusedID, previous: previous))
+        let pass = autoFinish ? snapshot([focusedID], stage: workflow.stage) : nil
+        remember(.rating(focusedID: focusedID, previous: previous, pass: pass))
         for photo in changes {
             let baseline: PhotoRating?
             if let edit = manualRatings[photo.id] {
@@ -988,7 +1183,11 @@ final class Workspace {
             manualRatings[photo.id] = RatingEdit(rating: value, baseline: baseline, wasAbsent: wasAbsent)
         }
         if ratingFilter != .all || rules.delivery == "待回写" { updateVisible() }
-        repairSelection(near: previousIndex)
+        if let pass {
+            finishPassPhoto(focusedID, stage: pass.stage, skip: false, near: previousIndex)
+        } else {
+            repairSelection(near: previousIndex)
+        }
         save()
     }
 
@@ -1013,8 +1212,7 @@ final class Workspace {
             future.append(inverse(change))
             reviewCursor = step.cursor
             if let key = step.signature { session.decisions[key] = step.previousDecision }
-            session.activeKind = currentKind
-            session.cursor = currentGroup?.id
+            rememberReviewPosition(currentGroup, kind: currentKind)
             // Undo review marks without resetting filters or the original grid selection.
             if case .marks(_, let previous, let lead, let pass, _) = change {
                 restoreLead(lead)
@@ -1056,9 +1254,10 @@ final class Workspace {
             restoreLead(lead)
             photoID = id
             restoreMarks(previous, pass)
-        case .rating(let id, let previous):
+        case .rating(let id, let previous, let pass):
             photoID = id
             for (photoID, edit) in previous { manualRatings[photoID] = edit }
+            restoreProgress(pass, for: [id])
             updateStarCounts()
             if ratingFilter != .all || rules.delivery == "待回写" { updateVisible() }
         }
@@ -1104,7 +1303,8 @@ final class Workspace {
     }
 
     func availableGroup(_ item: ReviewAction) -> ReviewGroup? {
-        guard let groups = reviewResult?[item.kind],
+        guard item.pass?.stage == workflow.stage, matchingPass(item.pass) == workflow.stage,
+              let groups = reviewResult?[item.kind],
               let group = groups.first(where: { $0.id == item.cursor.groupID }),
               group.signature(item.kind) == item.signature,
               item.after.allSatisfy({ (marks[$0.key] ?? .pending) == $0.value }),
@@ -1199,7 +1399,7 @@ final class Workspace {
     private(set) var reviewKind: ReviewKind?
     func commitSurvey(_ choices: [String: PickStatus]) -> Bool {
         let ids = Set(choices.keys)
-        guard surveying, let first = choices.keys.sorted().first, ids.isSubset(of: Set(survey.map(\.id))),
+        guard surveying, ids.allSatisfy(inRound), let first = choices.keys.sorted().first, ids.isSubset(of: Set(survey.map(\.id))),
             !surveyFromReview || ids.isSubset(of: reviewIDs), validate(ids),
             choices.allSatisfy({ marks[$0.key] == nil && $0.value != .pending })
         else { return false }
@@ -1212,11 +1412,15 @@ final class Workspace {
         return true
     }
 
+    func scopeTitle(_ scope: ReviewScope) -> String {
+        scope == .folder && workflow.stage != nil ? "本轮全部照片" : scope.rawValue
+    }
+
     func scopeCount(_ scope: ReviewScope) -> Int {
         switch scope {
         case .selection: mode == .grid ? max(gridSelection.count, selectedID == nil ? 0 : 1) : 0
         case .filtered: visiblePhotos.count
-        case .folder: photos.count
+        case .folder: count(.all)
         }
     }
 
@@ -1227,7 +1431,7 @@ final class Workspace {
         reviewScope = scope
         let snapshot: [Photo]
         switch scope {
-        case .folder: snapshot = photos
+        case .folder: snapshot = roundPhotos
         case .filtered: snapshot = visiblePhotos
         case .selection: snapshot = selectedPhotos
         }
@@ -1236,6 +1440,7 @@ final class Workspace {
             clearAnalysis()
             session.activeKind = nil
             session.cursor = nil
+            session.similarityCursors = nil
         }
         reviewIDs = ids
         reviewKind = kind
@@ -1306,16 +1511,11 @@ final class Workspace {
             manualRatings.removeValue(forKey: applied.id)
         }
         if !updated.isEmpty {
+            invalidateSharedEdits(ratings: updated)
             updateStarCounts()
             future.removeAll()
             // A local undo must not revive an edit that was already reconciled with disk.
-            history = history.compactMap { change in
-                guard case .rating(let focusedID, let previous) = change else { return change }
-                let remaining = previous.filter { !updated.contains($0.key) }
-                guard let remainingID = remaining.keys.sorted().first else { return nil }
-                let focus = remaining.keys.contains(focusedID) ? focusedID : remainingID
-                return .rating(focusedID: focus, previous: remaining)
-            }
+            history = history.compactMap { $0.excluding(ratings: updated, colors: []) }
             let previousIndex = selectionIndex ?? 0
             updateVisible()
             repairSelection(near: previousIndex)
@@ -1331,9 +1531,13 @@ final class Workspace {
         reviewKind = nil
         reviewScope = scope
         switch scope {
-        case .folder: reviewIDs = Set(indices.keys)
+        case .folder: reviewIDs = Set(roundPhotos.map(\.id))
         case .selection: reviewIDs = Set(selectedPhotos.map(\.id))
         case .filtered: reviewIDs = Set(visiblePhotos.map(\.id))
+        }
+        if session.ids != reviewIDs {
+            session.similarityCursors = nil
+            session.cursor = nil
         }
         reviewResult = nil
         deferredReview = nil
@@ -1358,7 +1562,46 @@ final class Workspace {
         save()
     }
 
+    var similaritySettings: SimilaritySettings { session.similarity ?? SimilaritySettings() }
+
+    var willRegroup: Bool {
+        !reviewIDs.isEmpty && (reviewPresented || analysisPhase == .working || analysisPhase == .complete)
+    }
+
+    func setSimilaritySettings(_ value: SimilaritySettings) {
+        guard value != similaritySettings, folder != nil, !loading, !incomplete, !offline,
+              !swappingPreview, !surveying else { return }
+        session.similarity = value
+        guard willRegroup else {
+            // A paused scan stays paused. Its old partial groups no longer apply.
+            reviewResult = nil
+            deferredReview = nil
+            save()
+            return
+        }
+
+        let previous = analysisTask
+        pauseAnalysis()
+        if reviewPresented {
+            reviewKind = currentKind
+            session.lastPairKey = reviewCursor.signature
+            session.lastCandidate = currentCandidate?.id
+        }
+        // Never apply a staged pick or an old comparison cursor to new members.
+        // Confirmed marks and signature-checked history remain in the journal.
+        confirmations.removeAll()
+        renderedPair = []
+        reviewCursor = ReviewCursor()
+        reviewResult = nil
+        deferredReview = nil
+        launchAnalysis(regroup: true, after: previous)
+    }
+
     func resumeAnalysis() {
+        launchAnalysis(regroup: false)
+    }
+
+    private func launchAnalysis(regroup: Bool, after previous: Task<Void, Never>? = nil) {
         guard !incomplete, !offline, !reviewIDs.isEmpty, analysisPhase != .working, !loading else { return }
         let workID = UUID()
         reviewWorkID = workID
@@ -1373,16 +1616,20 @@ final class Workspace {
         let catalog = Set(indices.keys)
         let cache = folder.map { DiskCache.file(cacheRoot, folder: $0, kind: "analysis5") }
         let serial = remoteSource
+        let settings = similaritySettings
         analysisTask = Task.detached(priority: .utility) { [weak self] in
             guard let self else { return }
             do {
-                // Publish complete prefixes. The final pass always groups the full frozen scope.
-                var end = min(48, snapshot.count)
+                // Let a cancelled scan finish writing its cache. On a deliberate
+                // regroup publish only the final result for the frozen scope.
+                await previous?.value
+                var end = regroup ? snapshot.count : min(48, snapshot.count)
                 while true {
                     try Task.checkCancellation()
                     let chunk = Array(snapshot.prefix(end))
                     let result = try await PhotoAnalysis.scan(
-                        chunk, cacheURL: cache, catalog: catalog, concurrency: serial ? 1 : (hasRaw ? 2 : 3)
+                        chunk, cacheURL: cache, catalog: catalog, concurrency: serial ? 1 : (hasRaw ? 2 : 3),
+                        similarity: settings
                     ) { p in
                         await self.acceptProgress(p, workID)
                     }
@@ -1420,7 +1667,7 @@ final class Workspace {
     }
     func showAnalysis(_ kind: ReviewKind? = nil) {
         guard canReview, reviewResult != nil else { return }
-        reviewKind = kind ?? session.activeKind
+        reviewKind = kind
         reviewPresented = true
     }
     func analyseForReview(progress: @escaping @MainActor @Sendable (AnalysisProgress) -> Void) async {
@@ -1461,6 +1708,10 @@ final class Workspace {
         return updates.count
     }
 
+    func exportTitle(_ scope: ExportScope) -> String {
+        scope == .kept && workflow.stage != nil ? "导出本轮保留" : scope.title
+    }
+
     func exportCount(_ scope: ExportScope) -> Int {
         scope == .kept ? count(.keep) : scope == .filtered ? visiblePhotos.count : photosToExport(scope).count
     }
@@ -1472,7 +1723,7 @@ final class Workspace {
 
     func photosToExport(_ scope: ExportScope) -> [Photo] {
         switch scope {
-        case .kept: photos.filter { status($0) == .keep }
+        case .kept: roundPhotos.filter { status($0) == .keep }
         case .filtered: visiblePhotos
         case .four: visiblePhotos.filter { rating($0).rawValue >= 4 }
         case .five: visiblePhotos.filter { rating($0) == .five }
@@ -1489,7 +1740,7 @@ final class Workspace {
         let options = ExportOptions()
         let ratingSnapshot = manualRatings.mapValues(\.rating)
         directoryPanel(
-            title: "\(scope.title) · \(chosen.count) 张 · 仅范围内文件，附评分、XMP 和清单",
+            title: "\(exportTitle(scope)) · \(chosen.count) 张 · 仅范围内文件，附评分、XMP 和清单",
             prompt: "导出照片",
             initialFolder: (currentProject?.sources.first ?? folder).deletingLastPathComponent(),
             canCreateDirectories: true, exportPlan: plan, options: options
@@ -1611,7 +1862,6 @@ final class Workspace {
                     workflow.passes[stage]?.skipped.remove(id)
                 }
             }
-            invalidateLaterPasses(stage)
         }
         for (id, status) in updates {
             if let index = indices[id] {
@@ -1623,6 +1873,10 @@ final class Workspace {
                 identities[id] = photos[index].stamp
             }
             marks[id] = status == .pending ? nil : status
+        }
+        if let stage = workflow.stage {
+            workflow.passes[stage]?.marks = marks
+            if trackPass { workflow.updateDescendants(of: stage, changed: Set(updates.keys)) }
         }
         guard filter != .all else { return }
         if updates.count == 1, let (id, next) = updates.first, next != filter.status, let row = position(id) {
@@ -1637,8 +1891,12 @@ final class Workspace {
     }
 
     private func updateCounts() {
-        var updated: [PhotoFilter: Int] = [.all: photos.count]
-        for photo in photos {
+        let scope = roundPhotos
+        var updated: [PhotoFilter: Int] = [.all: scope.count]
+        if !hydrating {
+            folderCounts = Dictionary(grouping: scope, by: \.subfolder).mapValues(\.count)
+        }
+        for photo in scope {
             if let key = PhotoFilter(rawValue: status(photo).rawValue) {
                 updated[key, default: 0] += 1
             }
@@ -1648,7 +1906,7 @@ final class Workspace {
     }
     private func updateStarCounts() {
         var counts: [PhotoRating: Int] = [:]
-        for photo in photos { counts[rating(photo), default: 0] += 1 }
+        for photo in roundPhotos { counts[rating(photo), default: 0] += 1 }
         starCounts = counts
     }
 
@@ -1660,7 +1918,8 @@ final class Workspace {
         } else {
             let required = filter.status
             visiblePhotos = photos.filter { photo in
-                (required == nil || status(photo) == required) && ratingFilter.includes(rating(photo))
+                (required == nil || status(photo) == required)
+                    && (required != .pending || !isReviewed(photo)) && ratingFilter.includes(rating(photo))
                     && (labelFilter == nil || labelFilter == label(photo))
                     && (folder == nil || photo.subfolder == folder)
                     && (term.isEmpty || photo.relativePath.localizedStandardContains(term)
@@ -1691,7 +1950,6 @@ final class Workspace {
             workflow.passes[stage]?.focus = selectedID
             workflow.passes[stage]?.reference = referenceID
             workflow.passes[stage]?.reversed = reversed
-            journal.folders[path]?.workflow = workflow
         }
         if selectionOnly, journal.folders[path] != nil {
             journal.folders[path]?.workflow = workflow
@@ -1699,19 +1957,28 @@ final class Workspace {
             persist()
             return
         }
-        if !recoverable.isEmpty {
-            recoverable = recoverable.filter {
-                marks[$0.key] == nil && labels[$0.key] == nil && manualRatings[$0.key] == nil
-            }
+        if let stage = workflow.stage {
+            workflow.passes[stage]?.marks = marks
+            var review = session
+            review.originalKeys = nil
+            review.style = nil
+            review.similarity = nil
+            workflow.passes[stage]?.review = review
+            libraryReview.originalKeys = session.originalKeys
+            libraryReview.style = session.style
+            libraryReview.similarity = session.similarity
+        } else {
+            libraryMarks = marks
+            libraryReview = session
         }
         let previousSelection = journal.folders[path]?.selectedID
         let baselines = manualRatings.compactMapValues { $0.baseline?.rawValue }
         journal.folders[path] = FolderRecord(
-            marks: marks, selectedID: selectedID ?? previousSelection,
+            marks: libraryMarks, selectedID: selectedID ?? previousSelection,
             ratings: manualRatings.isEmpty ? nil : manualRatings.mapValues { $0.rating.rawValue },
             identities: identities, labels: labels.isEmpty ? nil : labels,
             ratingBaselines: baselines.isEmpty ? nil : baselines,
-            absentRatings: Set(manualRatings.filter { $0.value.wasAbsent }.keys), workflow: workflow, review: session,
+            absentRatings: Set(manualRatings.filter { $0.value.wasAbsent }.keys), workflow: workflow, review: libraryReview,
             recovery: recoverable.isEmpty ? nil : recoverable
         )
         journal.lastFolderPath = path
@@ -1821,6 +2088,7 @@ final class Workspace {
         for photo in changed { identities[photo.id] = photo.stamp }
         if !changed.isEmpty {
             reviewResult = nil
+            savedStacks.removeAll()
             history.removeAll()
             future.removeAll()
             await open(folder, restoring: true)
@@ -1868,6 +2136,24 @@ extension Workspace {
     var rejectsForReview: [Photo] {
         (bulkCount > 0 ? scopeSelection : visiblePhotos).filter { status($0) == .reject }
     }
+    func recycleWarnings(for photo: Photo) -> [String] {
+        var reasons = [String]()
+        if workflow.stage != nil && libraryMarks[photo.id] == .keep { reasons.append("图库保留") }
+        for stage in Workflow.stages where stage != workflow.stage {
+            if workflow.passes[stage]?.marks?[photo.id] == .keep { reasons.append(stage + "保留") }
+        }
+        if rating(photo) == .five { reasons.append("五星") }
+        if let delivered = workflow.delivered[photo.id] {
+            reasons.append(delivered == photo.stamp ? "已交付" : "旧版本已交付")
+        }
+        return reasons
+    }
+
+    func canRecycle(_ sources: [Photo], acknowledged: Bool) -> Bool {
+        guard unlocked, !sources.isEmpty, sources.map(\.id) == rejectsForReview.map(\.id) else { return false }
+        return sources.allSatisfy { !pending($0.id) && (acknowledged || recycleWarnings(for: $0).isEmpty) }
+    }
+
     func pending(_ id: String) -> Bool { manualRatings[id] != nil }
     func waitForAnalysis() async { await analysisTask?.value }
     func createProject(name: String, roots: [URL]) async throws {
@@ -1928,7 +2214,8 @@ extension Workspace {
         guard let key = folder?.path, let directory = offlineLocation, !offline, !preparing, !photos.isEmpty else { return }
         journal.projects?[key]?.budgetMB = limit
         let scan = ScanResult(
-            photos: photos, unreadableCount: unreadableCount, ratings: importedRatings, sidecars: [], folders: folderCounts)
+            photos: photos, unreadableCount: unreadableCount, ratings: importedRatings, sidecars: [],
+            folders: Dictionary(grouping: photos, by: \.subfolder).mapValues(\.count))
         preparing = true
         prepared = 0
         offlineReport = ""
@@ -1974,7 +2261,7 @@ extension Workspace {
         save()
     }
     func useAlbum(_ album: Album) {
-        workflow.stage = nil
+        if workflow.stage != nil { switchPass(to: nil) }
         query = album.query
         filter = album.status
         ratingFilter = album.stars
@@ -1986,19 +2273,109 @@ extension Workspace {
         workflow.albums.removeAll { $0.id == id }
         save()
     }
-    func beginPass(_ stage: String) {
-        guard !visiblePhotos.isEmpty else { return }
-        let ids = Set(visiblePhotos.map(\.id))
-        if let index = Workflow.stages.firstIndex(of: stage) {
-            for later in Workflow.stages.dropFirst(index + 1) { workflow.passes[later]?.outdated = true }
-        }
-        workflow.passes[stage] = SelectionPass(ids: ids, reversed: reversed, reference: referenceID, focus: selectedID)
-        resumePass(stage)
+    private func loadPassState() {
+        let pass = workflow.active
+        marks = pass?.marks ?? libraryMarks
+        session = pass?.review ?? (pass == nil ? libraryReview : ReviewSession())
+        session.originalKeys = libraryReview.originalKeys
+        session.style = libraryReview.style
+        session.similarity = libraryReview.similarity
     }
-    func resumePass(_ stage: String) {
-        guard let round = workflow.passes[stage] else { return }
-        clearFilters()
+
+    private func restoreAnalysisScope() {
+        reviewIDs = session.ids.intersection(indices.keys)
+        if let pass = workflow.active { reviewIDs.formIntersection(pass.ids) }
+        reviewScope = session.scope
+        reviewKind = nil
+        analysisPhase = session.unfinished && !reviewIDs.isEmpty ? .paused : .idle
+    }
+
+    private func switchPass(to stage: String?, reset: Bool = false) {
+        guard reset || workflow.stage != stage else { return }
+        pauseAnalysis()
+        progress = nil
+        reviewResult = nil
+        deferredReview = nil
+        reviewCursor = ReviewCursor()
+        confirmations.removeAll()
+        clearGridSelection()
+        referenceID = nil
+
+        func localEdit(_ change: Change) -> Change? {
+            switch change {
+            case .marks(_, let values, _, _, _):
+                return values.keys.allSatisfy(inRound) ? change : nil
+            case .labels(_, let values):
+                return change.excluding(ratings: [], colors: Set(values.keys.filter { !inRound($0) }))
+            case .rating(_, let values, _):
+                return change.excluding(ratings: Set(values.keys.filter { !inRound($0) }), colors: [])
+            }
+        }
+        savedStacks[workflow.stage ?? ""] = (history, future)
         workflow.stage = stage
+        let stack = savedStacks.removeValue(forKey: stage ?? "")
+        history = reset ? [] : (stack?.undo.compactMap(localEdit) ?? [])
+        future = reset ? [] : (stack?.redo.compactMap(localEdit) ?? [])
+
+        loadPassState()
+        restoreAnalysisScope()
+        updateCounts()
+    }
+
+    var nextStage: String? {
+        guard let current = workflow.stage, let i = Workflow.stages.firstIndex(of: current),
+              Workflow.stages.indices.contains(i + 1) else { return nil }
+        return Workflow.stages[i + 1]
+    }
+
+    var canEnterNextStage: Bool {
+        guard libraryActive, !incomplete, !exporting, let next = nextStage else { return false }
+        return workflow.passes[next] != nil || count(.keep) > 0
+    }
+
+    func enterNextStage() {
+        guard canEnterNextStage, let next = nextStage else { return }
+        if workflow.passes[next] == nil { beginPass(next) }
+        else { resumePass(next) }
+    }
+
+    func inheritedIDs(for stage: String) -> Set<String> {
+        guard let source = workflow.predecessor(of: stage), let pass = workflow.passes[source] else { return [] }
+        return pass.keptIDs.intersection(indices.keys)
+    }
+
+    @discardableResult
+    func beginPass(_ stage: String, fromCurrentFilter: Bool = false) -> Bool {
+        guard Workflow.stages.contains(stage), !reviewPresented, !loading, !incomplete else { return false }
+        let source = fromCurrentFilter ? nil : workflow.predecessor(of: stage)
+        let ids = source == nil ? Set(visiblePhotos.map(\.id)) : inheritedIDs(for: stage)
+        guard !ids.isEmpty else { return false }
+        var review = ReviewSession()
+        if session.unfinished, session.ids == ids {
+            review.ids = ids
+            review.scope = session.scope
+            review.unfinished = true
+        }
+        var pass = SelectionPass(ids: ids, reversed: reversed, reference: source == nil ? referenceID : nil,
+                                 focus: source == nil ? selectedID : nil)
+        pass.marks = [:]
+        pass.review = review
+        pass.sourceStage = source
+        workflow.passes[stage] = pass
+        workflow.updateDescendants(of: stage)
+        activatePass(stage, reset: true)
+        return true
+    }
+
+    func resumePass(_ stage: String) {
+        activatePass(stage, reset: false)
+    }
+
+    private func activatePass(_ stage: String, reset: Bool) {
+        guard let round = workflow.passes[stage], !reviewPresented else { return }
+        switchPass(to: stage, reset: reset)
+        resetFilters()
+        clearGridSelection()
         reversed = round.reversed
         updateVisible()
         selectedID = round.focus.flatMap { isVisible($0) ? $0 : nil } ?? visiblePhotos.first?.id
@@ -2006,23 +2383,40 @@ extension Workspace {
         if referenceID != nil { mode = .preview }
         save()
     }
+
     func advancePass(skip: Bool) {
-        guard let stage = workflow.stage, let id = selectedID else { return }
-        if let index = indices[id] { identities[id] = photos[index].stamp }
+        guard let stage = workflow.stage, let id = selectedID, inRound(id) else { return }
+        let current = marks[id] ?? .pending
+        let changed = skip ? workflow.active?.skipped.contains(id) != true : workflow.active?.completed.contains(id) != true
+        if changed { remember(.marks(focusedID: id, previous: [id: current])) }
+        finishPassPhoto(id, stage: stage, skip: skip, near: selectionIndex ?? 0)
+        save()
+    }
+
+    private func finishPassPhoto(_ id: String, stage: String, skip: Bool, near index: Int) {
+        guard let original = indices[id] else { return }
+        identities[id] = photos[original].stamp
         if skip {
+            if marks[id] != nil { setStatuses([id: .pending], trackPass: false) }
             workflow.passes[stage]?.skipped.insert(id)
             workflow.passes[stage]?.completed.remove(id)
         } else {
             workflow.passes[stage]?.completed.insert(id)
             workflow.passes[stage]?.skipped.remove(id)
         }
-        if let round = workflow.passes[stage] {
-            let candidates = visiblePhotos.filter { !round.completed.contains($0.id) && !round.skipped.contains($0.id) }
-            if let next = candidates.first(where: { (position($0.id) ?? 0) > (selectionIndex ?? 0) }) ?? candidates.first {
-                select(next.id)
-            }
+        workflow.updateDescendants(of: stage, changed: [id])
+        if filter == .pending { updateVisible() }
+        guard let round = workflow.passes[stage] else { return }
+        // The new rating can remove the focused row. Keep its position in the
+        // original catalog as the anchor, even with reverse order or a star filter.
+        let start = insertionIndex(for: original)
+        let pinned = referenceID
+        let pending: (Photo) -> Bool = { photo in
+            photo.id != pinned && !round.completed.contains(photo.id) && !round.skipped.contains(photo.id)
         }
-        save()
+        let next = visiblePhotos[start...].first(where: pending) ?? visiblePhotos[..<start].first(where: pending)
+        if let next { select(next.id) }
+        else { repairSelection(near: index) }
     }
     func showSkipped() {
         guard let stage = workflow.stage, let round = workflow.passes[stage],

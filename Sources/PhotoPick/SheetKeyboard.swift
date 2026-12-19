@@ -3,6 +3,7 @@ import SwiftUI
 
 enum SheetKey: Equatable {
     case endSwap
+    case fullScreen, toggleTools, confirmSurvey, closeSurvey
     case confirm, space, left, right, up, down, undo, escape, help
     case character(String)
     case rating(PhotoRating)
@@ -12,7 +13,7 @@ enum SheetKey: Equatable {
     case removeCandidate
     case pending(Int)
 
-    static func decode(code: UInt16, text: String, modifiers: NSEvent.ModifierFlags) -> Self? {
+    static func decode(code: UInt16, text: String, modifiers: NSEvent.ModifierFlags, survey: Bool = false) -> Self? {
         let flags = modifiers.intersection([.shift, .command, .control, .option])
         let letter = text.lowercased()
         if let zoom = ZoomKey.decode(code, text, flags) { return .zoom(zoom) }
@@ -24,6 +25,12 @@ enum SheetKey: Equatable {
         }
         if flags == .option, let number = Int(letter), (0...5).contains(number), let value = PhotoRating(rawValue: number) {
             return .rating(value)
+        }
+        if survey {
+            if flags == [.control, .command], code == 3 || letter == "f" { return .fullScreen }
+            if flags == .command, code == 36 || code == 76 { return .confirmSurvey }
+            if flags == .command && letter == "w" { return .closeSurvey }
+            if flags.isEmpty && code == 48 { return .toggleTools }
         }
         if flags == .command && letter == "z" { return .undo }
         if flags == [.command, .shift] && letter == "m" { return .character("m") }
@@ -52,18 +59,24 @@ enum SheetKey: Equatable {
 // Scope the monitor to the actual sheet. Parent shortcuts must not fire in a
 // child sheet, alert, popover, or text editor, even while the views coexist.
 struct SheetKeyboard: NSViewRepresentable {
+    var survey = false
     let handle: (SheetKey) -> Bool
 
     func makeNSView(context: Context) -> KeySurface {
         let view = KeySurface()
+        view.survey = survey
         view.handle = handle
         view.install()
         return view
     }
-    func updateNSView(_ view: KeySurface, context: Context) { view.handle = handle }
+    func updateNSView(_ view: KeySurface, context: Context) {
+        view.survey = survey
+        view.handle = handle
+    }
     static func dismantleNSView(_ view: KeySurface, coordinator: ()) { view.remove() }
 
     final class KeySurface: NSView {
+        var survey = false
         var handle: ((SheetKey) -> Bool)?
         private var monitor: Any?
         func install() {
@@ -80,7 +93,7 @@ struct SheetKeyboard: NSViewRepresentable {
             guard let window, event.window === window, window.isKeyWindow, window.attachedSheet == nil,
                 !(window.firstResponder is NSTextView), !isHiddenOrHasHiddenAncestor,
                 let key = SheetKey.decode(
-                    code: event.keyCode, text: event.charactersIgnoringModifiers ?? "", modifiers: event.modifierFlags)
+                    code: event.keyCode, text: event.charactersIgnoringModifiers ?? "", modifiers: event.modifierFlags, survey: survey)
             else { return false }
             // A held confirmation or direct pick must not spill into the next comparison.
             if event.isARepeat && !key.repeats {

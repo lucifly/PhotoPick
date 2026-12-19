@@ -1,6 +1,6 @@
 # PhotoPick 发布指南
 
-当前候选为 2.4.0 构建 28，适用于 Apple Silicon 和 macOS 14 以上版本。发布操作请使用装好完整 Xcode 的 Apple Silicon Mac。所有命令均在项目根目录执行。脚本不会推送 Git、创建标签或发布 GitHub Release。
+当前候选为 2.5.3 构建 41，适用于 Apple Silicon 和 macOS 14 以上版本。发布操作请使用装好完整 Xcode 的 Apple Silicon Mac。所有命令均在项目根目录执行。脚本不会推送 Git、创建标签或发布 GitHub Release。
 
 ## 本地验证与预览
 
@@ -29,15 +29,15 @@ xcrun notarytool store-credentials PhotoPick
 ## 签名、公证与验收
 
 ```bash
-./scripts/package.sh --release v2.4.0
+./scripts/package.sh --release v2.5.3
 ```
 
-仅在准备将候选包提交给 Apple 公证时执行。已签名预发布版可使用 `--release v2.4.0-beta.2`。脚本要求标签基础版本匹配 Info.plist。它会运行回归测试、构建隔离副本、检查可执行文件路径、启用 Hardened Runtime 并加盖安全时间戳，向 Apple 提交签名 ZIP。只有收到 Accepted 后才会附加票据并重新压缩。最终解压后校验文件、签名、时间戳、公证票据、系统分发策略和 Gatekeeper，再生成 SHA-256。任何步骤失败都会终止，不自动降级为预览。
+仅在准备将候选包提交给 Apple 公证时执行。已签名预发布版可使用 `--release v2.5.3-beta.2`。脚本要求标签基础版本匹配 Info.plist。它会运行回归测试、构建隔离副本、检查可执行文件路径、启用 Hardened Runtime 并加盖安全时间戳，向 Apple 提交签名 ZIP。只有收到 Accepted 后才会附加票据并重新压缩。最终解压后校验文件、签名、时间戳、公证票据、系统分发策略和 Gatekeeper，再生成 SHA-256。任何步骤失败都会终止，不自动降级为预览。
 
 公证的本机结果位于命令输出所示的 `.build/notary.*/result.json`。超时后 Apple 可能仍在处理。先用 `xcrun notarytool history --keychain-profile PhotoPick` 查看记录。被拒时将提交 ID 作为 `xcrun notarytool log` 的位置参数，附加相同的钥匙串参数查看原因。修复后重新打包。旧的成功包可能仍在磁盘，必须以本次命令成功及最终校验为准。详见 [Apple 公证工作流](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)。
 
 ```bash
-(cd dist/releases && shasum -a 256 -c PhotoPick-2.4.0-macOS-arm64.zip.sha256)
+(cd dist/releases && shasum -a 256 -c PhotoPick-2.5.3-macOS-arm64.zip.sha256)
 ```
 
 在干净的 Mac 上用浏览器下载最终 ZIP，保留系统隔离属性，解压并首次启动。可以运行 `./scripts/verify-distribution.sh "/Applications/选片.app"` 复核已安装的副本。验证最低系统、首次授权、脱机启动、开图库、同步对比、撤销、四星筛选、含 XMP 的交付和旧库恢复。用独立 Lightroom Classic 目录验证评分读写和冲突，核对[其余验收项](../ROADMAP.md)。请勿要求用户关闭系统防护。
